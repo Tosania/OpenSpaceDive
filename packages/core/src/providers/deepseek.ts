@@ -1,12 +1,16 @@
 import { redactSecrets } from "../safety.js";
 
+export type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high";
+
 export interface VisionTurnInput {
   systemPrompt: string;
   userText: string;
   jpegBase64: string;
   /** Optional smaller thumbnail of the previous tick's frame for motion awareness. */
   previousJpegBase64?: string;
-  /** Per-turn override to temporarily enable/disable hidden reasoning (e.g. stuck recovery). */
+  /** Per-turn reasoning effort override (e.g. "medium" on stuck recovery). */
+  reasoningEffort?: ReasoningEffort;
+  /** Legacy per-turn alias: true maps to reasoningEffort "none". */
   disableThinking?: boolean;
   maxTokens?: number;
   temperature?: number;
@@ -22,7 +26,9 @@ export interface OpenAICompatibleConfig {
   baseUrl?: string;
   model?: string;
   name?: string;
-  /** Disable hidden reasoning tokens (drops deepseek-flash latency from ~900 ms to ~120 ms). */
+  /** Reasoning effort for models that support it (default "low" for DeepSeek; "none" disables thinking). */
+  reasoningEffort?: ReasoningEffort;
+  /** Legacy alias: true forces reasoningEffort "none". */
   disableThinking?: boolean;
   extraHeaders?: Record<string, string>;
   fetchFn?: typeof fetch;
@@ -59,7 +65,7 @@ export class OpenAICompatibleVisionProvider implements VisionModelProvider {
   private readonly apiKey: string;
   private readonly endpoint: string;
   private readonly model: string;
-  private readonly disableThinking: boolean;
+  private readonly reasoningEffort: ReasoningEffort | undefined;
   private readonly extraHeaders: Record<string, string>;
   private readonly fetchFn: typeof fetch;
 
@@ -69,7 +75,15 @@ export class OpenAICompatibleVisionProvider implements VisionModelProvider {
     this.endpoint = base.endsWith("/chat/completions") ? base : `${base}/chat/completions`;
     this.model = config.model ?? DEFAULT_MODEL;
     this.name = config.name ?? `openai-compat:${this.model}`;
-    this.disableThinking = config.disableThinking ?? /deepseek/i.test(this.model);
+    if (config.reasoningEffort) {
+      this.reasoningEffort = config.reasoningEffort;
+    } else if (config.disableThinking === true) {
+      this.reasoningEffort = "none";
+    } else if (config.disableThinking === false) {
+      this.reasoningEffort = "low";
+    } else {
+      this.reasoningEffort = /deepseek/i.test(this.model) ? "low" : undefined;
+    }
     this.extraHeaders = config.extraHeaders ?? {};
     this.fetchFn = config.fetchFn ?? fetch;
   }
@@ -87,19 +101,30 @@ export class OpenAICompatibleVisionProvider implements VisionModelProvider {
       image_url: { url: `data:image/jpeg;base64,${input.jpegBase64}` },
     });
 
-    const disableThinking = input.disableThinking ?? this.disableThinking;
+    const effort =
+      input.reasoningEffort ??
+      (input.disableThinking === true
+        ? "none"
+        : input.disableThinking === false
+          ? "medium"
+          : this.reasoningEffort);
+    const defaultMaxTokens =
+      effort === "none" ? 96 : effort === "minimal" || effort === "low" ? 512 : effort ? 1024 : 256;
+
     const body: Record<string, unknown> = {
       model: this.model,
       stream: true,
       temperature: input.temperature ?? 0.1,
-      max_tokens: input.maxTokens ?? (disableThinking ? 96 : 384),
+      max_tokens: input.maxTokens ?? defaultMaxTokens,
       messages: [
         { role: "system", content: input.systemPrompt },
         { role: "user", content },
       ],
     };
-    if (disableThinking) {
+    if (effort === "none") {
       body.thinking = { type: "disabled" };
+    } else if (effort) {
+      body.reasoning_effort = effort;
     }
 
     const headers: Record<string, string> = {

@@ -409,14 +409,14 @@ test("SessionActor retries when model emits prose instead of a command, and rese
   assert.ok(w && w.ok && w.command.kind === "watch" && w.command.predicate.consecutive_frames === 10);
 });
 
-test("OpenAICompatibleVisionProvider disables thinking for deepseek and sends previous frame when supplied", async () => {
-  let capturedBody: Record<string, unknown> = {};
+test("OpenAICompatibleVisionProvider defaults deepseek to low reasoning effort and supports disabling + previous frame", async () => {
+  const bodies: Array<Record<string, unknown>> = [];
   const encoder = new TextEncoder();
   const provider = new OpenAICompatibleVisionProvider({
     apiKey: "sk-test1234567890",
     model: "deepseek-flash",
     fetchFn: async (_url, init) => {
-      capturedBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      bodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
       return new Response(
         encoder.encode('data: {"choices":[{"delta":{"content":"keep\\n"}}]}\n\ndata: [DONE]\n\n'),
         { status: 200 },
@@ -431,9 +431,18 @@ test("OpenAICompatibleVisionProvider disables thinking for deepseek and sends pr
     out += d;
   }
   assert.equal(out.trim(), "keep");
-  assert.deepEqual(capturedBody.thinking, { type: "disabled" });
-  const msgs = capturedBody.messages as Array<{ content: unknown[] }>;
+  assert.equal(bodies[0]?.reasoning_effort, "low");
+  assert.equal(bodies[0]?.max_tokens, 512);
+  const msgs = bodies[0]?.messages as Array<{ content: unknown[] }>;
   assert.equal(msgs[1]?.content.length, 3);
+
+  for await (const _ of provider.streamTurn(
+    { systemPrompt: "sys", userText: "usr", jpegBase64: "CURR", reasoningEffort: "none" },
+    new AbortController().signal,
+  )) {
+    // noop
+  }
+  assert.deepEqual(bodies[1]?.thinking, { type: "disabled" });
 });
 
 test("SessionActor tracks held keys across keep ticks, passes 2nd frame, and releases on release all / stopTask", async () => {
@@ -493,7 +502,7 @@ test("SessionActor tracks held keys across keep ticks, passes 2nd frame, and rel
 test("SessionActor compresses repeated history, deduplicates say, and escalates to slow-brain on repeat streak", async () => {
   const driver = new RecordingDriver();
   const says: string[] = [];
-  const inputs: Array<{ text: string; disableThinking?: boolean }> = [];
+  const inputs: Array<{ text: string; reasoningEffort?: string }> = [];
   let turn = 0;
   let now = 1000;
   let session!: SessionActor;
@@ -502,7 +511,7 @@ test("SessionActor compresses repeated history, deduplicates say, and escalates 
     name: "fake-stuck-loop",
     async *streamTurn(input) {
       turn++;
-      inputs.push({ text: input.userText, ...(input.disableThinking !== undefined ? { disableThinking: input.disableThinking } : {}) });
+      inputs.push({ text: input.userText, ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}) });
       if (turn <= 6) {
         yield 'click 380 300\nsay "对话中"\n';
       } else {
@@ -530,8 +539,8 @@ test("SessionActor compresses repeated history, deduplicates say, and escalates 
   assert.equal(says.length, 1, "identical say toast within 15 s must be deduplicated");
   assert.equal(inputs[2]?.text.includes('say "对话中"'), false, "say must not pollute Recent actions");
   assert.ok(inputs[3]?.text.includes("click 380 300 (x3)"), `expected RLE compression in ${inputs[3]?.text}`);
-  // After 5 identical ticks (turns 1..5), turn 6 must escalate to slow-brain thinking with cleared history.
-  assert.equal(inputs[5]?.disableThinking, false);
+  // After 5 identical ticks (turns 1..5), turn 6 must escalate to medium reasoning effort with cleared history.
+  assert.equal(inputs[5]?.reasoningEffort, "medium");
   assert.ok(inputs[5]?.text.includes("STUCK BREAKER"));
   assert.equal(inputs[5]?.text.includes("Recent actions:"), false);
 });

@@ -270,7 +270,7 @@ async function bootRuntime(): Promise<void> {
         apiKey: cfg.deepseekApiKey,
         baseUrl: cfg.deepseekBaseUrl,
         model: cfg.deepseekModel,
-        disableThinking: cfg.disableThinking,
+        ...(cfg.reasoningEffort ? { reasoningEffort: cfg.reasoningEffort } : {}),
       })
     : null;
 
@@ -403,7 +403,7 @@ async function bootRuntime(): Promise<void> {
       captureStarted,
       backend: res.backend ?? "unknown",
       model: cfg.deepseekModel,
-      disableThinking: cfg.disableThinking,
+      reasoningEffort: cfg.reasoningEffort ?? "default",
       maxEdge: cfg.maxEdge,
       jpegQuality: cfg.jpegQuality,
       hasDeepSeek: Boolean(cfg.deepseekApiKey),

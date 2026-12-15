@@ -725,7 +725,7 @@ export class SessionActor {
               jpegBase64: frame.jpegBase64,
               ...(previousJpegBase64 ? { previousJpegBase64 } : {}),
               ...(escalateThink
-                ? { disableThinking: false, temperature: 0.45, maxTokens: 512 }
+                ? { reasoningEffort: "medium" as const, temperature: 0.45, maxTokens: 1024 }
                 : repeatStreak >= 3
                   ? { temperature: 0.35 }
                   : {}),

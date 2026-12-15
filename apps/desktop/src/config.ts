@@ -1,12 +1,13 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { ReasoningEffort } from "@openspacedive/core";
 
 export interface DesktopConfig {
   deepseekApiKey: string;
   deepseekBaseUrl: string;
   deepseekModel: string;
-  disableThinking: boolean;
+  reasoningEffort: ReasoningEffort | undefined;
   dashscopeApiKey: string;
   qwenRealtimeModel: string;
   qwenVoice: string;
@@ -47,13 +48,22 @@ export function loadConfig(repoRoot: string, defaultRealInput = false): DesktopC
   };
 
   const model = get("DEEPSEEK_MODEL", "deepseek-flash");
-  const thinkingRaw = get("OSD_DISABLE_THINKING", "");
-  const disableThinking = thinkingRaw ? thinkingRaw === "1" : /deepseek/i.test(model);
+  const effortRaw = get("OSD_REASONING_EFFORT", "").toLowerCase();
+  const disableRaw = get("OSD_DISABLE_THINKING", "");
+  const validEfforts = new Set<ReasoningEffort>(["none", "minimal", "low", "medium", "high"]);
+  let reasoningEffort: ReasoningEffort | undefined;
+  if (validEfforts.has(effortRaw as ReasoningEffort)) {
+    reasoningEffort = effortRaw as ReasoningEffort;
+  } else if (disableRaw === "1") {
+    reasoningEffort = "none";
+  } else if (/deepseek/i.test(model)) {
+    reasoningEffort = "low";
+  }
   return {
     deepseekApiKey: get("DEEPSEEK_API_KEY"),
     deepseekBaseUrl: get("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"),
     deepseekModel: model,
-    disableThinking,
+    reasoningEffort,
     dashscopeApiKey: get("DASHSCOPE_API_KEY"),
     qwenRealtimeModel: get("QWEN_REALTIME_MODEL", "qwen3.8-omni-flash-realtime"),
     qwenVoice: get("QWEN_VOICE", "Serena"),

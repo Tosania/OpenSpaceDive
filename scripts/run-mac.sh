@@ -37,6 +37,9 @@ fi
 if [[ -n "${OSD_CONTINUOUS:-}" ]]; then
   OPEN_ARGS+=(--env "OSD_CONTINUOUS=${OSD_CONTINUOUS}")
 fi
+if [[ -n "${OSD_REASONING_EFFORT:-}" ]]; then
+  OPEN_ARGS+=(--env "OSD_REASONING_EFFORT=${OSD_REASONING_EFFORT}")
+fi
 if [[ -n "${OSD_DISABLE_THINKING:-}" ]]; then
   OPEN_ARGS+=(--env "OSD_DISABLE_THINKING=${OSD_DISABLE_THINKING}")
 fi
