@@ -20,7 +20,9 @@
     "test:driver": "cargo test --manifest-path driver/Cargo.toml",
     "test:e2e": "node scripts/e2e-contract-test.mjs",
     "check": "npm run check:portable && npm run build:core && npm run test:core",
-    "dev:desktop": "npm --workspace=@openspacedive/desktop run dev"
+    "dev:desktop": "npm --workspace=@openspacedive/desktop run dev",
+    "build:mac": "bash scripts/package-macos-app.sh",
+    "run:mac": "bash scripts/run-mac.sh"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

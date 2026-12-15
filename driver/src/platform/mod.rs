@@ -45,6 +45,11 @@ pub trait PlatformBackend: Send + Sync {
         Ok(())
     }
 
+    /// Triggers the OS's official permission prompt / System Settings registration.
+    fn request_permissions(&self, _kind: &str) -> serde_json::Value {
+        self.capabilities()
+    }
+
     fn start_input_hook(&self, _cb: HookCallback) -> bool {
         false
     }

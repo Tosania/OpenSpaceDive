@@ -123,6 +123,9 @@ export class DriverProcess implements DriverClient {
   captureInfo(): Promise<DriverResponse> {
     return this.request("capture_info");
   }
+  requestPermissions(kind: "accessibility" | "input_monitoring" | "screen" | "all"): Promise<DriverResponse> {
+    return this.request("request_permissions", { kind });
+  }
 
   async shutdown(): Promise<void> {
     if (!this.child.killed && this.child.exitCode === null) {

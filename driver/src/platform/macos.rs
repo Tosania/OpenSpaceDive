@@ -85,6 +85,10 @@ type OsdFrameCb = unsafe extern "C" fn(
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
     fn CGPreflightPostEventAccess() -> bool;
+    fn CGRequestPostEventAccess() -> bool;
+    fn CGPreflightListenEventAccess() -> bool;
+    fn CGRequestListenEventAccess() -> bool;
+    fn CGRequestScreenCaptureAccess() -> bool;
     fn CGEventSourceCreate(state_id: i32) -> CGEventSourceRef;
     fn CGEventSourceSetUserData(source: CGEventSourceRef, user_data: i64);
     fn CGEventSourceSetLocalEventsSuppressionInterval(source: CGEventSourceRef, seconds: f64);
@@ -407,16 +411,41 @@ impl PlatformBackend for MacosBackend {
 
     fn capabilities(&self) -> serde_json::Value {
         let can_post = unsafe { CGPreflightPostEventAccess() };
+        let can_listen = unsafe { CGPreflightListenEventAccess() };
         let can_capture = unsafe { osd_macos_has_screen_permission() };
         let hook = self.hook_active.load(Ordering::Relaxed);
         json!({
             "injection": can_post,
             "accessibility_granted": can_post,
+            "input_monitoring_granted": can_listen,
             "capture": true,
             "screen_recording_granted": can_capture,
             "input_hook": hook,
             "stub": false
         })
+    }
+
+    fn request_permissions(&self, kind: &str) -> serde_json::Value {
+        unsafe {
+            match kind {
+                "accessibility" => {
+                    let _ = CGRequestPostEventAccess();
+                }
+                "input_monitoring" => {
+                    let _ = CGRequestListenEventAccess();
+                }
+                "screen" => {
+                    let _ = CGRequestScreenCaptureAccess();
+                }
+                "all" => {
+                    let _ = CGRequestPostEventAccess();
+                    let _ = CGRequestListenEventAccess();
+                    let _ = CGRequestScreenCaptureAccess();
+                }
+                _ => {}
+            }
+        }
+        self.capabilities()
     }
 
     fn start_input_hook(&self, cb: HookCallback) -> bool {

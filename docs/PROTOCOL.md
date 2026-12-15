@@ -35,6 +35,7 @@
 | `capture_start` | 启动原生抓屏（写入共享帧文件，排除自身悬浮窗 PID/WindowID） | `{ "fps"?: number, "max_edge"?: number, "heartbeat_ms"?: number, "exclude_pids"?: number[], "exclude_wids"?: number[] }` |
 | `capture_stop` | 停止原生抓屏 | `{}` |
 | `capture_info` | 查询抓屏状态与共享帧文件路径 | `{}` |
+| `request_permissions` | 触发系统官方权限请求并将应用注册到系统设置列表（macOS：`accessibility`/`input_monitoring`/`screen`/`all`） | `{ "kind"?: string }` |
 | `held_state` | 查询当前按住的键与门禁状态 | `{}` |
 | `shutdown` | 释放所有按键并优雅退出 | `{}` |
 

@@ -17,8 +17,13 @@ contextBridge.exposeInMainWorld("openspacedive", {
   voiceConnect: (enable: boolean) => ipcRenderer.invoke("osd:voice-connect", enable),
   sendVoicePcm: (pcm16Base64: string) => ipcRenderer.send("osd:voice-pcm", pcm16Base64),
   sendVoiceVad: (active: boolean) => ipcRenderer.send("osd:voice-vad", active),
+  checkPermissions: () => ipcRenderer.invoke("osd:check-permissions"),
+  requestPermission: (kind: string) => ipcRenderer.invoke("osd:request-permission", kind),
+  relaunch: () => ipcRenderer.send("osd:relaunch"),
+  quit: () => ipcRenderer.send("osd:quit"),
 
   onMeta: (cb: (payload: unknown) => void) => on("osd:meta", cb),
+  onPermissions: (cb: (payload: unknown) => void) => on("osd:permissions", cb),
   onStatus: (cb: (payload: unknown) => void) => on("osd:status", cb),
   onOverlay: (cb: (payload: unknown) => void) => on("osd:overlay", cb),
   onConfirmRequired: (cb: (payload: unknown) => void) => on("osd:confirm-required", cb),

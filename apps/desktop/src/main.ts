@@ -1,7 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BrowserWindow, app, globalShortcut, ipcMain, screen } from "electron";
+import { BrowserWindow, app, globalShortcut, ipcMain, screen, shell, systemPreferences } from "electron";
 import WebSocket from "ws";
 import {
   OpenAICompatibleVisionProvider,
@@ -32,13 +32,15 @@ let traceFilePath: string | null = null;
 
 function resolveDriverBinary(): string {
   const exe = process.platform === "win32" ? "openspacedive-driver.exe" : "openspacedive-driver";
+  const bundled = resolve(process.resourcesPath, "..", "Helpers", exe);
+  if (existsSync(bundled)) return bundled;
   const release = join(repoRoot, "driver", "target", "release", exe);
   if (existsSync(release)) return release;
   return join(repoRoot, "driver", "target", "debug", exe);
 }
 
 function initTraceFile(): string {
-  const dir = join(repoRoot, "runs");
+  const dir = app.isPackaged ? join(app.getPath("userData"), "runs") : join(repoRoot, "runs");
   mkdirSync(dir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   return join(dir, `session-${stamp}.jsonl`);
@@ -206,7 +208,7 @@ function ownProcessIds(): number[] {
 }
 
 async function bootRuntime(): Promise<void> {
-  const cfg = loadConfig(repoRoot);
+  const cfg = loadConfig(repoRoot, app.isPackaged);
   traceFilePath = initTraceFile();
   frameReader = new FrameReader({ maxEdge: cfg.maxEdge, jpegQuality: cfg.jpegQuality });
 
@@ -351,12 +353,73 @@ async function bootRuntime(): Promise<void> {
       captureStarted,
       backend: res.backend ?? "unknown",
     });
+    const perms = await checkPermissions();
+    sendHud("osd:permissions", perms);
     sendHud("osd:status", {
       phase: "idle",
       epoch: 1,
       label: `待命中 · ${modeTag}${keyHint}`,
     });
   }
+}
+
+async function checkPermissions(): Promise<{
+  platform: string;
+  isPackaged: boolean;
+  bundlePath: string;
+  accessibility: boolean;
+  inputMonitoring: boolean | null;
+  screen: boolean;
+  microphone: boolean;
+}> {
+  if (process.platform !== "darwin") {
+    return {
+      platform: process.platform,
+      isPackaged: app.isPackaged,
+      bundlePath: app.getAppPath(),
+      accessibility: true,
+      inputMonitoring: true,
+      screen: true,
+      microphone: true,
+    };
+  }
+  let accessibility = systemPreferences.isTrustedAccessibilityClient(false);
+  let screenOk = systemPreferences.getMediaAccessStatus("screen") === "granted";
+  const microphone = systemPreferences.getMediaAccessStatus("microphone") === "granted";
+  let inputMonitoring: boolean | null = null;
+
+  if (driver) {
+    const hello = await driver.hello();
+    if (hello.ok) {
+      const caps = (hello.result as { capabilities?: Record<string, unknown> }).capabilities ?? {};
+      if (caps.stub === false) {
+        if (typeof caps.accessibility_granted === "boolean") accessibility = caps.accessibility_granted;
+        if (typeof caps.input_monitoring_granted === "boolean") inputMonitoring = caps.input_monitoring_granted;
+        if (typeof caps.screen_recording_granted === "boolean") screenOk = caps.screen_recording_granted;
+      }
+    }
+  }
+  return {
+    platform: "darwin",
+    isPackaged: app.isPackaged,
+    bundlePath: resolve(app.getPath("exe"), "..", "..", ".."),
+    accessibility,
+    inputMonitoring,
+    screen: screenOk,
+    microphone,
+  };
+}
+
+function openPrivacyPane(kind: string): void {
+  if (process.platform !== "darwin") return;
+  const map: Record<string, string> = {
+    accessibility: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+    input_monitoring: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent",
+    screen: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+    microphone: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+  };
+  const url = map[kind];
+  if (url) void shell.openExternal(url);
 }
 
 app.whenReady().then(() => {
@@ -418,6 +481,43 @@ app.whenReady().then(() => {
 
   ipcMain.on("osd:voice-vad", (_ev, active: boolean) => {
     void session?.onSpeechFrame(Boolean(active));
+  });
+
+  ipcMain.handle("osd:check-permissions", async () => {
+    const perms = await checkPermissions();
+    sendHud("osd:permissions", perms);
+    return perms;
+  });
+
+  ipcMain.handle("osd:request-permission", async (_ev, kind: string) => {
+    if (process.platform === "darwin") {
+      if (kind === "accessibility") {
+        systemPreferences.isTrustedAccessibilityClient(true);
+        await driver?.requestPermissions("accessibility");
+        openPrivacyPane("accessibility");
+      } else if (kind === "input_monitoring") {
+        await driver?.requestPermissions("input_monitoring");
+        openPrivacyPane("input_monitoring");
+      } else if (kind === "screen") {
+        await driver?.requestPermissions("screen");
+        openPrivacyPane("screen");
+      } else if (kind === "microphone") {
+        const granted = await systemPreferences.askForMediaAccess("microphone");
+        if (!granted) openPrivacyPane("microphone");
+      }
+    }
+    const perms = await checkPermissions();
+    sendHud("osd:permissions", perms);
+    return perms;
+  });
+
+  ipcMain.on("osd:relaunch", () => {
+    app.relaunch();
+    app.exit(0);
+  });
+
+  ipcMain.on("osd:quit", () => {
+    app.quit();
   });
 });
 

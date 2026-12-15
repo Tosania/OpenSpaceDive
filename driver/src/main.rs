@@ -299,6 +299,16 @@ struct WatchCancelParams {
 }
 
 #[derive(Deserialize, Default)]
+struct PermissionParams {
+    #[serde(default = "default_perm_kind")]
+    kind: String,
+}
+
+fn default_perm_kind() -> String {
+    "all".into()
+}
+
+#[derive(Deserialize, Default)]
 struct CaptureStartParams {
     #[serde(default = "default_fps")]
     fps: u32,
@@ -754,6 +764,13 @@ fn handle_request(shared: &Arc<Shared>, req: DriverRequest) -> (DriverResponse, 
                     "held": st.held.labels(),
                 }),
             )
+        }
+        "request_permissions" => {
+            let kind = serde_json::from_value::<PermissionParams>(req.params)
+                .map(|p| p.kind)
+                .unwrap_or_else(|_| "all".into());
+            let caps = shared.backend.request_permissions(&kind);
+            DriverResponse::ok(id, json!({ "capabilities": caps }))
         }
         "shutdown" => {
             shared.backend.stop_capture();

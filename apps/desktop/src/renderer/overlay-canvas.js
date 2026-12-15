@@ -10,10 +10,8 @@
 export class OverlayCanvas {
   constructor(canvas) {
     this.canvas = canvas;
-    this.ctx = canvas.getContext("2d");
-    this.dpr = window.devicePixelRatio || 1;
-    this.resize();
-    window.addEventListener("resize", () => this.resize());
+    this.ctx = canvas.getContext("2d", { alpha: true, desynchronized: true }) || canvas.getContext("2d");
+    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
 
     this.candidate = null;
     this.confirmed = null;
@@ -22,18 +20,41 @@ export class OverlayCanvas {
     this.pulses = [];
     this.flight = null;
     this.lastCursor = null;
+    this.rafId = null;
+    this.hasDrawnContent = false;
 
     this.loop = this.loop.bind(this);
-    requestAnimationFrame(this.loop);
+    this.resize();
+    window.addEventListener("resize", () => this.resize());
+  }
+
+  hasActiveCues() {
+    return Boolean(
+      this.watchRoi ||
+        this.anchor ||
+        this.candidate ||
+        this.flight ||
+        this.confirmed ||
+        this.pulses.length > 0,
+    );
+  }
+
+  schedule() {
+    if (this.rafId === null) {
+      this.rafId = requestAnimationFrame(this.loop);
+    }
   }
 
   resize() {
-    this.dpr = window.devicePixelRatio || 1;
+    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
     this.canvas.width = Math.floor(window.innerWidth * this.dpr);
     this.canvas.height = Math.floor(window.innerHeight * this.dpr);
     this.canvas.style.width = `${window.innerWidth}px`;
     this.canvas.style.height = `${window.innerHeight}px`;
     this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    if (this.hasActiveCues() || this.hasDrawnContent) {
+      this.schedule();
+    }
   }
 
   applyCue(cue) {
@@ -74,7 +95,10 @@ export class OverlayCanvas {
         this.anchor = { x: cue.x, y: cue.y, expires: now + 6000 };
         break;
       default:
-        break;
+        return;
+    }
+    if (this.hasActiveCues() || this.hasDrawnContent) {
+      this.schedule();
     }
   }
 
@@ -108,6 +132,7 @@ export class OverlayCanvas {
   }
 
   loop(now) {
+    this.rafId = null;
     const ctx = this.ctx;
     ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
 
@@ -185,6 +210,9 @@ export class OverlayCanvas {
       return true;
     });
 
-    requestAnimationFrame(this.loop);
+    this.hasDrawnContent = this.hasActiveCues();
+    if (this.hasDrawnContent) {
+      this.schedule();
+    }
   }
 }

@@ -16,7 +16,9 @@
         <button id="resume-btn" class="btn accent hidden">继续</button>
         <button id="ask-btn" class="btn" title="输入文字指令">输入</button>
         <button id="mic-btn" class="btn mic" title="开启或关闭实时语音">开麦</button>
+        <button id="perm-btn" class="btn hidden" title="检查和授权 macOS 系统权限">权限</button>
         <button id="stop-btn" class="btn danger" title="Ctrl+Alt+. 立即释放所有按键">急停</button>
+        <button id="quit-btn" class="btn" title="退出 OpenSpaceDive">×</button>
       </div>
 
       <form id="goal-form" class="goal-form interactive hidden">
@@ -27,6 +29,20 @@
 
       <div id="transcript" class="toast subtle hidden"></div>
       <div id="say-toast" class="toast hidden"></div>
+
+      <div id="perm-card" class="confirm-card interactive hidden">
+        <div class="confirm-title">macOS 系统权限设置</div>
+        <div id="perm-warn" class="confirm-reason hidden"></div>
+        <div id="perm-list" class="perm-list"></div>
+        <div class="confirm-foot">
+          <span class="confirm-note">改完屏幕录制后请点「重启应用」生效</span>
+          <div class="confirm-actions">
+            <button id="perm-refresh" class="btn">重新检测</button>
+            <button id="perm-relaunch" class="btn accent">重启应用</button>
+            <button id="perm-close" class="btn">关闭</button>
+          </div>
+        </div>
+      </div>
 
       <div id="confirm-card" class="confirm-card interactive hidden">
         <div class="confirm-title">需要你确认的高风险操作</div>

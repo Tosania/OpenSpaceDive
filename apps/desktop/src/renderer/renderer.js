@@ -9,7 +9,15 @@ const label = document.getElementById("label");
 const resumeBtn = document.getElementById("resume-btn");
 const askBtn = document.getElementById("ask-btn");
 const micBtn = document.getElementById("mic-btn");
+const permBtn = document.getElementById("perm-btn");
 const stopBtn = document.getElementById("stop-btn");
+const quitBtn = document.getElementById("quit-btn");
+const permCard = document.getElementById("perm-card");
+const permWarn = document.getElementById("perm-warn");
+const permList = document.getElementById("perm-list");
+const permRefresh = document.getElementById("perm-refresh");
+const permRelaunch = document.getElementById("perm-relaunch");
+const permClose = document.getElementById("perm-close");
 const goalForm = document.getElementById("goal-form");
 const goalInput = document.getElementById("goal-input");
 const goalCancel = document.getElementById("goal-cancel");
@@ -22,7 +30,7 @@ const confirmBar = document.getElementById("confirm-bar");
 const confirmYes = document.getElementById("confirm-yes");
 const confirmNo = document.getElementById("confirm-no");
 
-let hoverCount = 0;
+const hovered = new Set();
 let activeConfirm = null;
 let confirmTimer = null;
 let sayTimer = null;
@@ -31,17 +39,20 @@ let hasQwen = false;
 let micEnabled = false;
 
 function updatePointerPassThrough() {
-  const interactiveOpen = !goalForm.classList.contains("hidden") || hoverCount > 0;
+  for (const el of hovered) {
+    if (el.classList.contains("hidden")) hovered.delete(el);
+  }
+  const interactiveOpen = !goalForm.classList.contains("hidden") || hovered.size > 0;
   api.setIgnoreMouse(!interactiveOpen);
 }
 
 for (const el of document.querySelectorAll(".interactive")) {
   el.addEventListener("mouseenter", () => {
-    hoverCount++;
+    hovered.add(el);
     updatePointerPassThrough();
   });
   el.addEventListener("mouseleave", () => {
-    hoverCount = Math.max(0, hoverCount - 1);
+    hovered.delete(el);
     updatePointerPassThrough();
   });
 }
@@ -87,6 +98,83 @@ resumeBtn.addEventListener("click", () => {
 stopBtn.addEventListener("click", () => {
   api.emergencyStop();
 });
+
+quitBtn.addEventListener("click", () => {
+  api.quit();
+});
+
+let lastPerms = null;
+let autoOpenedPerms = false;
+
+function renderPermissions(perms) {
+  lastPerms = perms;
+  if (!perms || perms.platform !== "darwin") {
+    permBtn.classList.add("hidden");
+    return;
+  }
+  permBtn.classList.remove("hidden");
+  const missingCore = !perms.accessibility || !perms.screen || perms.inputMonitoring === false;
+  permBtn.classList.toggle("warn", missingCore);
+  permBtn.textContent = missingCore ? "去授权" : "权限";
+
+  if (!perms.isPackaged) {
+    permWarn.textContent =
+      "提示：当前是通过未签名的默认 Electron 进程启动，macOS 无法稳定记住权限。请先退出，改用 npm run run:mac 启动已签名的 OpenSpaceDive.app。";
+    permWarn.classList.remove("hidden");
+  } else {
+    permWarn.classList.add("hidden");
+  }
+
+  const rows = [
+    { key: "accessibility", name: "辅助功能（控制鼠标键盘）", ok: perms.accessibility },
+    { key: "input_monitoring", name: "输入监控（动键鼠立即让权）", ok: perms.inputMonitoring },
+    { key: "screen", name: "屏幕录制（观察屏幕画面）", ok: perms.screen },
+    { key: "microphone", name: "麦克风（实时语音）", ok: perms.microphone },
+  ];
+  permList.innerHTML = "";
+  for (const r of rows) {
+    const div = document.createElement("div");
+    div.className = "perm-row";
+    const statusText = r.ok === true ? "✓ 已授权" : r.ok === false ? "✗ 未授权" : "待实机检测";
+    const statusCls = r.ok === true ? "perm-ok" : "perm-miss";
+    div.innerHTML = `<span>${r.name}</span><span class="${statusCls}">${statusText}</span>`;
+    if (r.ok !== true) {
+      const b = document.createElement("button");
+      b.className = "btn accent";
+      b.textContent = "去开启";
+      b.addEventListener("click", () => {
+        void api.requestPermission(r.key);
+      });
+      div.appendChild(b);
+    }
+    permList.appendChild(div);
+  }
+
+  if (missingCore && !autoOpenedPerms) {
+    autoOpenedPerms = true;
+    permCard.classList.remove("hidden");
+  }
+}
+
+permBtn.addEventListener("click", async () => {
+  const willShow = permCard.classList.contains("hidden");
+  permCard.classList.toggle("hidden", !willShow);
+  if (willShow) {
+    const p = await api.checkPermissions();
+    renderPermissions(p);
+  }
+  updatePointerPassThrough();
+});
+permRefresh.addEventListener("click", async () => {
+  renderPermissions(await api.checkPermissions());
+});
+permRelaunch.addEventListener("click", () => api.relaunch());
+permClose.addEventListener("click", () => {
+  permCard.classList.add("hidden");
+  updatePointerPassThrough();
+});
+
+api.onPermissions((perms) => renderPermissions(perms));
 
 const audio = new VoiceAudioEngine({
   onLevel: (level) => {

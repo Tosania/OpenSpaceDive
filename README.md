@@ -43,7 +43,12 @@ npm install
 cargo test --manifest-path driver/Cargo.toml
 npm run check && npm run build:desktop && npm run test:e2e
 
-# 4. 启动桌面悬浮层（macOS 首次实机操控需授屏幕录制与辅助功能权限）
+# 4. 启动桌面悬浮层
+# macOS 实机操控请先打包并签名成独立 .app（固定应用身份，方便在系统设置里正确授权）：
+npm run build:mac
+npm run run:mac
+# 若想让每次打开和重启都自动记住密钥，可放到 ~/.config/openspacedive/.env（chmod 600）
+# 仅调试界面或 Windows 本地开发可直接运行：
 npm run dev:desktop
 ```
 

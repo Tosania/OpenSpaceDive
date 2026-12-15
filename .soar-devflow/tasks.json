@@ -203,6 +203,23 @@
       "doc_url": "https://aiiwq1ptd3e.feishu.cn/wiki/NNLdwKhyCiMN6Bk0KlFcevnRnOf",
       "doc_id": "",
       "node_token": "NNLdwKhyCiMN6Bk0KlFcevnRnOf"
+    },
+    {
+      "id": "OSD-08",
+      "title": "macOS 签名 .app 打包、官方系统权限引导与空闲 GPU 优化",
+      "category": "桌面驱动与键鼠",
+      "priority": "P0·架构前置",
+      "stage": "阶段一·基线与架构",
+      "ai_hours": 1.0,
+      "ai_range": "0.8-1.2h",
+      "human_hours": 0.5,
+      "accept": "npm run build:mac 产出通过 codesign --verify --deep --strict 的 release/OpenSpaceDive.app；经 npm run run:mac 启动后可在 macOS 系统设置中独立看到 OpenSpaceDive 并完成 4 项授权；空闲时悬浮画布不再占满 GPU/渲染器 CPU",
+      "code_doc": "scripts/package-macos-app.sh, scripts/run-mac.sh, apps/desktop/src/main.ts, apps/desktop/src/renderer/overlay-canvas.js, docs/PROTOCOL.md",
+      "guid": "0349cc63-aa64-4a17-bc19-faa5a2718a15",
+      "url": "https://applink.feishu.cn/client/todo/detail?guid=0349cc63-aa64-4a17-bc19-faa5a2718a15&suite_entity_num=t100009",
+      "doc_url": "https://aiiwq1ptd3e.feishu.cn/wiki/W3U4wPsLNizJGikiQBpca1kUnmb",
+      "doc_id": "",
+      "node_token": "W3U4wPsLNizJGikiQBpca1kUnmb"
     }
   ],
   "grid_view_id": "vewUVjjmQc"

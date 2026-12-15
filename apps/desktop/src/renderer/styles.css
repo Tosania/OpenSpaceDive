@@ -94,8 +94,31 @@ body {
 .btn.accent { background: #0284c7; }
 .btn.accent:hover { background: #0369a1; }
 .btn.mic.on { background: #16a34a; }
+.btn.warn { background: #d97706; }
+.btn.warn:hover { background: #b45309; }
 .btn.danger { background: #dc2626; }
 .btn.danger:hover { background: #b91c1c; }
+
+.perm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 0;
+}
+
+.perm-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  font-size: 12px;
+}
+
+.perm-ok { color: #4ade80; font-weight: 600; }
+.perm-miss { color: #fbbf24; font-weight: 600; }
 
 .goal-form {
   display: flex;
