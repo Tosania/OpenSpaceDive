@@ -67,6 +67,8 @@ export interface SystemActionResult {
 export interface SessionOptions {
   settleDelayMs?: number;
   minTickMs?: number;
+  pipelineDepth?: number;
+  targetTickMs?: number;
   holdRenewIntervalMs?: number;
   maxActionsPerTick?: number;
   confirmationTtlMs?: number;
@@ -111,6 +113,8 @@ export class SessionActor {
   private readonly dispatcher: GuardedDispatcher;
   private readonly settleDelayMs: number;
   private readonly minTickMs: number;
+  private readonly pipelineDepth: number;
+  private readonly targetTickMs: number;
   private readonly holdRenewIntervalMs: number;
   private readonly maxActionsPerTick: number;
   private readonly confirmationTtlMs: number;
@@ -134,9 +138,16 @@ export class SessionActor {
   private tickTimestamps: number[] = [];
   private prevFrameSeq: number | null = null;
   private prevThumbBase64: string | undefined;
-  private frameWake: (() => void) | null = null;
+  private slotWake: (() => void) | null = null;
   private userAnchor: PointerAnchor | null = null;
-  private activeAbort: AbortController | null = null;
+  private activeAborts = new Map<number, AbortController>();
+  private nextReqId = 0;
+  private pauseLaunchUntilMs = 0;
+  private staticPauseUntilMs = 0;
+  private blockingActionEpoch = 0;
+  private lastCommittedClick: { reqId: number; x: number; y: number; button: MouseButton; atMs: number } | null = null;
+  private lastCommittedNav: { reqId: number; atMs: number } | null = null;
+  private lastCommittedType: { reqId: number; text: string; atMs: number } | null = null;
   private lastDuck = false;
   private watchSeq = 0;
   private waitingWatchId: string | null = null;
@@ -159,6 +170,9 @@ export class SessionActor {
     );
     this.settleDelayMs = options.settleDelayMs ?? 20;
     this.minTickMs = options.minTickMs ?? (options.sleepMs ? 0 : 120);
+    const rawDepth = options.pipelineDepth ?? (options.sleepMs ? 1 : 3);
+    this.pipelineDepth = Math.max(1, Math.min(4, Math.round(rawDepth)));
+    this.targetTickMs = Math.max(1, Math.round(options.targetTickMs ?? 440));
     this.holdRenewIntervalMs = options.holdRenewIntervalMs ?? 750;
     this.maxActionsPerTick = options.maxActionsPerTick ?? 4;
     this.confirmationTtlMs = options.confirmationTtlMs ?? 30000;
@@ -264,33 +278,6 @@ export class SessionActor {
     }
   }
 
-  private wakeFrameWaiter(): void {
-    if (this.frameWake) {
-      const fn = this.frameWake;
-      this.frameWake = null;
-      fn();
-    }
-  }
-
-  private async waitForFrameOrTimeout(ms: number): Promise<void> {
-    if (ms <= 0) return;
-    if (this.customSleep) {
-      await this.sleepMs(ms);
-      return;
-    }
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(() => {
-        if (this.frameWake === done) this.frameWake = null;
-        resolve();
-      }, ms);
-      const done = () => {
-        clearTimeout(timer);
-        resolve();
-      };
-      this.frameWake = done;
-    });
-  }
-
   private formatLiveLabel(fallback: string): string {
     const parts: string[] = [this.continuous ? "自动中" : fallback];
     if (this.tickTimestamps.length >= 2) {
@@ -313,13 +300,110 @@ export class SessionActor {
     await this.driver.releaseAll();
   }
 
+  private wakeSlotWaiter(): void {
+    if (this.slotWake) {
+      const fn = this.slotWake;
+      this.slotWake = null;
+      fn();
+    }
+  }
+
+  private async waitForSlotOrTimeout(ms: number): Promise<void> {
+    if (ms <= 0) return;
+    if (this.customSleep) {
+      await this.sleepMs(ms);
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        if (this.slotWake === done) this.slotWake = null;
+        resolve();
+      }, ms);
+      const done = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      this.slotWake = done;
+    });
+  }
+
+  private resetPipelineGuards(): void {
+    this.pauseLaunchUntilMs = 0;
+    this.staticPauseUntilMs = 0;
+    this.blockingActionEpoch = 0;
+    this.lastCommittedClick = null;
+    this.lastCommittedNav = null;
+    this.lastCommittedType = null;
+  }
+
+  private checkDuplicateOneShot(cmd: ParsedCommand, reqId: number, reqStartedAt: number, now: number): string | null {
+    if (cmd.kind === "action") {
+      const a = cmd.action;
+      if (
+        a.kind === "click" &&
+        a.x !== undefined &&
+        a.y !== undefined &&
+        this.lastCommittedClick &&
+        this.lastCommittedClick.reqId !== reqId &&
+        this.lastCommittedClick.button === a.button &&
+        this.lastCommittedClick.atMs > reqStartedAt &&
+        now - this.lastCommittedClick.atMs < 1200 &&
+        Math.hypot(a.x - this.lastCommittedClick.x, a.y - this.lastCommittedClick.y) <= 28
+      ) {
+        return "duplicate_overlapped_click";
+      }
+      if (
+        a.kind === "type_text" &&
+        ((this.lastCommittedNav &&
+          this.lastCommittedNav.reqId !== reqId &&
+          this.lastCommittedNav.atMs > reqStartedAt &&
+          now - this.lastCommittedNav.atMs < 1500) ||
+          (this.lastCommittedType &&
+            this.lastCommittedType.reqId !== reqId &&
+            this.lastCommittedType.text === a.text &&
+            this.lastCommittedType.atMs > reqStartedAt &&
+            now - this.lastCommittedType.atMs < 1500))
+      ) {
+        return "duplicate_overlapped_type";
+      }
+    } else if (
+      (cmd.kind === "open_app" || cmd.kind === "open_url") &&
+      this.lastCommittedNav &&
+      this.lastCommittedNav.reqId !== reqId &&
+      this.lastCommittedNav.atMs > reqStartedAt &&
+      now - this.lastCommittedNav.atMs < 1500
+    ) {
+      return "duplicate_overlapped_nav";
+    }
+    return null;
+  }
+
+  private abortOlderInFlight(reqId: number): void {
+    for (const [id, ac] of Array.from(this.activeAborts.entries())) {
+      if (id < reqId) {
+        this.activeAborts.delete(id);
+        ac.abort();
+      }
+    }
+  }
+
+  private abortOtherInFlight(reqId: number): void {
+    for (const [id, ac] of Array.from(this.activeAborts.entries())) {
+      if (id !== reqId) {
+        this.activeAborts.delete(id);
+        ac.abort();
+      }
+    }
+  }
+
   private abortInFlight(): void {
     this.stopHoldRenewer();
-    this.wakeFrameWaiter();
-    if (this.activeAbort) {
-      this.activeAbort.abort();
-      this.activeAbort = null;
+    this.resetPipelineGuards();
+    this.wakeSlotWaiter();
+    for (const ac of this.activeAborts.values()) {
+      ac.abort();
     }
+    this.activeAborts.clear();
     if (this.waitingWatchId) {
       const wid = this.waitingWatchId;
       this.waitingWatchId = null;
@@ -451,6 +535,7 @@ export class SessionActor {
       this.emitStatus("soft_paused", "检测到说话，已暂停手部操作");
     } else if (effect.type === "resume_writes") {
       await this.driver.resumeGate();
+      this.wakeSlotWaiter();
       this.emitStatus("active", this.currentGoal ? `继续：${this.currentGoal.slice(0, 18)}` : "待命中");
     }
   }
@@ -463,6 +548,7 @@ export class SessionActor {
       this.emitStatus("soft_paused", `听到“${text.slice(0, 16)}”，暂停等待…`);
     } else if (effect.type === "resume_writes") {
       await this.driver.resumeGate();
+      this.wakeSlotWaiter();
       this.emitStatus("active", "继续执行");
     } else if (effect.type === "cancel_task") {
       this.continuous = false;
@@ -484,6 +570,7 @@ export class SessionActor {
     this.syncDuck();
     if (effect.type === "resume_writes") {
       await this.driver.resumeGate();
+      this.wakeSlotWaiter();
       this.emitStatus("active", "继续执行");
     } else if (effect.type === "cancel_task") {
       this.continuous = false;
@@ -519,7 +606,8 @@ export class SessionActor {
           changedRect: cr ?? null,
         });
         if (!cr || (cr.w > 0 && cr.h > 0)) {
-          this.wakeFrameWaiter();
+          this.staticPauseUntilMs = 0;
+          this.wakeSlotWaiter();
         }
         break;
       }
@@ -639,43 +727,387 @@ export class SessionActor {
   }
 
   private async runLoop(epoch: number, initialNote?: string): Promise<void> {
+    this.resetPipelineGuards();
     let note = initialNote;
     let consecutiveStale = 0;
     let consecutiveParseErrors = 0;
+    let consecutiveTransientErrors = 0;
     let staticTicks = 0;
     let lastTickSig = "";
     let repeatStreak = 0;
+    let loopStopped = false;
+    let latestExecutedReqId = 0;
+    let execChain: Promise<void> = Promise.resolve();
+    let nextLaunchAt = 0;
+    let turn = 0;
+    const inFlight = new Set<Promise<void>>();
     this.startHoldRenewer(epoch);
 
+    const enqueueExec = <T>(fn: () => Promise<T>, fallback: T): Promise<T> => {
+      const next = execChain.then(fn, () => fallback);
+      execChain = next.then(
+        () => undefined,
+        () => undefined,
+      );
+      return next;
+    };
+
+    const isStaleEpoch = (): boolean =>
+      loopStopped || this.interruption.snapshot().epoch !== epoch;
+
+    const processRequest = async (params: {
+      reqId: number;
+      turnIndex: number;
+      reqStartedAt: number;
+      frame: EncodedFrame;
+      frameChanged: boolean;
+      previousJpegBase64: string | undefined;
+      escalateThink: boolean;
+      userText: string;
+      tracker: TimingTracker;
+      streakAtLaunch: number;
+      ac: AbortController;
+    }): Promise<void> => {
+      const {
+        reqId,
+        turnIndex,
+        reqStartedAt,
+        frame,
+        frameChanged,
+        previousJpegBase64,
+        escalateThink,
+        userText,
+        tracker,
+        streakAtLaunch,
+        ac,
+      } = params;
+      const parser = new StreamCommandParser();
+      let sawDone = false;
+      let sawWatch = false;
+      let sawAction = false;
+      let sawWait = false;
+      let sawKeep = false;
+      let sawSay = false;
+      let sawSkippedDuplicate = false;
+      let actionsThisTick = 0;
+      let cappedTick = false;
+      let superseded = false;
+      const tickActionSigs: string[] = [];
+      let sawParseError: string | null = null;
+      let shouldReobserve = false;
+      let firstToken = false;
+
+      const applyCommand = (cmd: ParsedCommand): Promise<"ok" | "reobserve" | "cap" | "abort"> =>
+        enqueueExec(async () => {
+          if (isStaleEpoch()) return "abort";
+          if (reqId < latestExecutedReqId) {
+            superseded = true;
+            ac.abort();
+            return "abort";
+          }
+          if (reqId > latestExecutedReqId) {
+            latestExecutedReqId = reqId;
+            this.abortOlderInFlight(reqId);
+          }
+          const dupReason = this.checkDuplicateOneShot(cmd, reqId, reqStartedAt, this.nowMs());
+          if (dupReason) {
+            sawSkippedDuplicate = true;
+            this.recordTrace(epoch, cmd.raw, "blocked", dupReason, tracker);
+            return "ok";
+          }
+          const flow = await this.executeParsed(cmd, epoch, frame.seq, tracker, reqId);
+          if (flow === "abort") {
+            if (this.interruption.snapshot().phase !== "active") {
+              loopStopped = true;
+              this.abortOtherInFlight(reqId);
+              this.wakeSlotWaiter();
+            }
+            return "abort";
+          }
+          if (flow === "reobserve") {
+            shouldReobserve = true;
+            ac.abort();
+            return "reobserve";
+          }
+          if (flow === "done") {
+            sawDone = true;
+            loopStopped = true;
+            this.wakeSlotWaiter();
+            return "ok";
+          }
+          if (flow === "watch") {
+            sawWatch = true;
+            loopStopped = true;
+            this.wakeSlotWaiter();
+            return "ok";
+          }
+          if (flow === "wait") sawWait = true;
+          if (flow === "keep") sawKeep = true;
+          if (cmd.kind === "say") sawSay = true;
+          if (flow === "action") {
+            sawAction = true;
+            tickActionSigs.push(normalizeCommandSignature(cmd));
+            actionsThisTick += 1;
+            if (actionsThisTick >= this.maxActionsPerTick) {
+              cappedTick = true;
+              ac.abort();
+              return "cap";
+            }
+          }
+          return "ok";
+        }, "abort");
+
+      if (escalateThink) {
+        this.emitStatus("thinking", "检测到重复操作，正在切换思考模式…");
+        this.recordTrace(epoch, `stuck_breaker: ${lastTickSig} (x${streakAtLaunch})`, "ok", undefined, tracker);
+      } else if (turnIndex === 0 || this.tickTimestamps.length < 2) {
+        this.emitStatus("thinking", this.formatLiveLabel("正在看图思考…"));
+      }
+      tracker.mark("req_sent", this.nowMs());
+
+      try {
+        const model = this.model;
+        if (!model) return;
+        streamLoop: for await (const chunk of model.streamTurn(
+          {
+            systemPrompt: buildSystemPrompt(),
+            userText,
+            jpegBase64: frame.jpegBase64,
+            ...(previousJpegBase64 ? { previousJpegBase64 } : {}),
+            ...(escalateThink
+              ? { reasoningEffort: "medium" as const, temperature: 0.45, maxTokens: 1024 }
+              : streakAtLaunch >= 3
+                ? { temperature: 0.35 }
+                : {}),
+          },
+          ac.signal,
+        )) {
+          if (isStaleEpoch()) return;
+          if (reqId < latestExecutedReqId) {
+            superseded = true;
+            ac.abort();
+            return;
+          }
+          if (!firstToken) {
+            firstToken = true;
+            consecutiveTransientErrors = 0;
+            this.lastBrainHealthyMs = this.nowMs();
+            tracker.mark("req_ack", this.lastBrainHealthyMs);
+          }
+          for (const res of parser.push(chunk)) {
+            if (!res.ok) {
+              sawParseError = res.raw;
+              this.recordTrace(epoch, res.raw, "blocked", `parse_error: ${res.reason}`, tracker);
+              continue;
+            }
+            const status = await applyCommand(res.command);
+            if (status === "abort") return;
+            if (status === "reobserve" || status === "cap") break streamLoop;
+          }
+        }
+        if (!shouldReobserve && !cappedTick && !superseded && !isStaleEpoch()) {
+          for (const res of parser.flush()) {
+            if (!res.ok) {
+              sawParseError = res.raw;
+              this.recordTrace(epoch, res.raw, "blocked", `parse_error: ${res.reason}`, tracker);
+              continue;
+            }
+            const status = await applyCommand(res.command);
+            if (status === "abort") return;
+            if (status === "reobserve" || status === "cap") break;
+          }
+        }
+      } catch (err) {
+        if (shouldReobserve || cappedTick || superseded) {
+          // Intentionally aborted remaining lines to sample a fresh live frame or honor a newer response.
+        } else if (ac.signal.aborted || isStaleEpoch()) {
+          return;
+        } else {
+          const msg = redactSecrets(err instanceof Error ? err.message : String(err));
+          if (
+            this.pipelineDepth > 1 &&
+            consecutiveTransientErrors === 0 &&
+            /\b(429|502|503|504)\b|rate|timeout|econnreset|socket/i.test(msg)
+          ) {
+            consecutiveTransientErrors += 1;
+            this.recordTrace(epoch, "transient_model_error", "blocked", msg, tracker);
+            this.pauseLaunchUntilMs = Math.max(this.pauseLaunchUntilMs, this.nowMs() + 500);
+            return;
+          }
+          loopStopped = true;
+          this.abortOtherInFlight(reqId);
+          this.interruption.finishTask();
+          this.continuous = false;
+          await this.releaseHeldNow();
+          this.listener.onError?.(msg);
+          this.emitStatus("idle", `模型调用失败: ${msg.slice(0, 32)}`);
+          return;
+        }
+      } finally {
+        this.activeAborts.delete(reqId);
+      }
+
+      await enqueueExec(async () => {
+        if (superseded || reqId < latestExecutedReqId) return;
+        if (sawDone || sawWatch || loopStopped) return;
+        if (this.interruption.snapshot().epoch !== epoch) return;
+
+        const tickEnd = this.nowMs();
+        this.lastBrainHealthyMs = tickEnd;
+        if (firstToken && (sawAction || sawKeep || sawWait || sawSay)) {
+          this.tickTimestamps.push(tickEnd);
+          if (this.tickTimestamps.length > 10) this.tickTimestamps.shift();
+        }
+
+        if (shouldReobserve) {
+          consecutiveStale += 1;
+          if (consecutiveStale > 4) {
+            loopStopped = true;
+            this.abortOtherInFlight(reqId);
+            this.interruption.finishTask();
+            this.continuous = false;
+            await this.releaseHeldNow();
+            this.emitStatus("idle", "画面持续变化，已暂停等待确认");
+            return;
+          }
+          note = "Previous target region changed before clicking; re-observe the fresh frame.";
+          return;
+        }
+        consecutiveStale = 0;
+
+        if (sawAction) {
+          consecutiveParseErrors = 0;
+          staticTicks = 0;
+          this.consecutiveWatchExpiries = 0;
+          const sig = tickActionSigs.join(" ; ");
+          if (sig && sig === lastTickSig) {
+            repeatStreak += 1;
+          } else {
+            lastTickSig = sig;
+            repeatStreak = sig ? 1 : 0;
+          }
+          this.emitStatus("active", this.formatLiveLabel("执行中"));
+        } else if (sawSkippedDuplicate) {
+          consecutiveParseErrors = 0;
+        } else if (sawKeep) {
+          consecutiveParseErrors = 0;
+          repeatStreak = 0;
+          lastTickSig = "";
+          this.emitStatus("active", this.formatLiveLabel("执行中"));
+          if (!frameChanged && this.heldKeys.size === 0 && this.heldButtons.size === 0) {
+            staticTicks += 1;
+            const backoff = Math.min(1200, 350 + staticTicks * 200);
+            this.staticPauseUntilMs = Math.max(this.staticPauseUntilMs, tickEnd + backoff);
+            return;
+          }
+          staticTicks = 0;
+        } else if (sawWait) {
+          consecutiveParseErrors = 0;
+        } else if (sawParseError !== null && (this.continuous || consecutiveParseErrors < 3)) {
+          consecutiveParseErrors += 1;
+          note = `Your last output was not a valid command ("${sawParseError.slice(0, 60)}"). Reply ONLY with 1-3 raw commands such as keep, wait 1500, hold w, click X Y, or done "summary".`;
+          this.pauseLaunchUntilMs = Math.max(
+            this.pauseLaunchUntilMs,
+            tickEnd + Math.min(1500, 250 * consecutiveParseErrors),
+          );
+        } else if (this.continuous && !firstToken) {
+          this.pauseLaunchUntilMs = Math.max(this.pauseLaunchUntilMs, tickEnd + 350);
+        } else if (inFlight.size <= 1 && this.interruption.snapshot().phase === "active") {
+          loopStopped = true;
+          this.interruption.finishTask();
+          this.continuous = false;
+          await this.releaseHeldNow();
+          this.emitStatus("idle", sawParseError ? "模型输出格式异常，已暂停" : "已结束");
+        }
+        tracker.mark("next_frame", this.nowMs());
+      }, undefined);
+    };
+
     try {
-      for (let turn = 0; ; turn++) {
-        if (!(await this.waitWhileSoftPaused(epoch))) return;
-        if (!this.model) return;
+      while (!isStaleEpoch()) {
+        if (!this.model) break;
+        const snap = this.interruption.snapshot();
+        if (snap.phase === "soft_paused") {
+          if (inFlight.size > 0) {
+            await this.waitForSlotOrTimeout(100);
+            continue;
+          }
+          if (!(await this.waitWhileSoftPaused(epoch))) break;
+          continue;
+        }
+        if (snap.phase !== "active") break;
+
+        if (this.blockingActionEpoch === epoch || this.confirmWaiters.size > 0) {
+          await this.waitForSlotOrTimeout(80);
+          continue;
+        }
+
+        const escalateThink = repeatStreak >= 5 && (repeatStreak - 5) % 4 === 0;
+        if (escalateThink && inFlight.size > 0) {
+          await Promise.allSettled(Array.from(inFlight));
+          continue;
+        }
+
+        const effectiveDepth = escalateThink ? 1 : this.pipelineDepth;
+        if (inFlight.size >= effectiveDepth) {
+          await this.waitForSlotOrTimeout(Math.max(10, Math.min(200, this.targetTickMs)));
+          continue;
+        }
+
+        const now = this.nowMs();
+        const readyAt = Math.max(nextLaunchAt, this.pauseLaunchUntilMs, this.staticPauseUntilMs);
+        if (now < readyAt) {
+          await this.waitForSlotOrTimeout(readyAt - now);
+          if (this.customSleep) {
+            nextLaunchAt = 0;
+            this.pauseLaunchUntilMs = 0;
+            this.staticPauseUntilMs = 0;
+          }
+          continue;
+        }
 
         const tickStart = this.nowMs();
         const tracker = new TimingTracker();
         tracker.mark("frame_start", tickStart);
         const frame = await this.frameProvider();
         tracker.mark("frame_ready", this.nowMs());
-        if (this.interruption.snapshot().epoch !== epoch) return;
+        if (isStaleEpoch()) break;
         if (!frame) {
+          loopStopped = true;
+          this.abortInFlight();
           this.interruption.finishTask();
           this.continuous = false;
           await this.releaseHeldNow();
           this.listener.onError?.("无法获取屏幕画面（请检查屏幕录制权限）");
           this.emitStatus("idle", "无法获取屏幕画面");
-          return;
+          break;
+        }
+
+        // Avoid launching a redundant overlapped request for the exact same frame when no key is held.
+        if (
+          inFlight.size > 0 &&
+          this.prevFrameSeq !== null &&
+          frame.seq === this.prevFrameSeq &&
+          this.heldKeys.size === 0 &&
+          this.heldButtons.size === 0
+        ) {
+          await this.waitForSlotOrTimeout(Math.max(20, this.targetTickMs));
+          continue;
         }
 
         const frameChanged = this.prevFrameSeq === null || this.prevFrameSeq !== frame.seq;
         const previousJpegBase64 = frameChanged ? this.prevThumbBase64 : undefined;
+        // Advance prevFrameSeq/prevThumbBase64 at launch so overlapped requests receive accurate motion context.
+        this.prevFrameSeq = frame.seq;
+        if (frame.thumbBase64) this.prevThumbBase64 = frame.thumbBase64;
+
         const useAnchor = DEICTIC_RE.test(this.currentGoal) ? this.userAnchor : null;
-        const escalateThink = repeatStreak >= 5 && (repeatStreak - 5) % 4 === 0;
+        const streakAtLaunch = repeatStreak;
         let effectiveNote = note;
         if (escalateThink) {
-          effectiveNote = `STUCK BREAKER: You repeated "${lastTickSig}" ${repeatStreak} times in a row. Do NOT repeat "${lastTickSig}" again! Carefully inspect the current screenshot: look for dialogue choice bubbles on the right side, a confirm/close/skip button, an [F] prompt, a popup/tutorial, or a different direction around an obstacle. Emit a DIFFERENT action.`;
-        } else if (repeatStreak >= 3 && !effectiveNote) {
-          effectiveNote = `Notice: "${lastTickSig}" already repeated ${repeatStreak}x. Verify the screen is actually advancing; if not, try a different action (e.g. click a dialogue option on the right, press f/Space/Escape, or turn).`;
+          effectiveNote = `STUCK BREAKER: You repeated "${lastTickSig}" ${streakAtLaunch} times in a row. Do NOT repeat "${lastTickSig}" again! Carefully inspect the current screenshot: look for dialogue choice bubbles on the right side, a confirm/close/skip button, an [F] prompt, a popup/tutorial, or a different direction around an obstacle. Emit a DIFFERENT action.`;
+        } else if (streakAtLaunch >= 3 && !effectiveNote) {
+          effectiveNote = `Notice: "${lastTickSig}" already repeated ${streakAtLaunch}x. Verify the screen is actually advancing; if not, try a different action (e.g. click a dialogue option on the right, press f/Space/Escape, or turn).`;
         }
         const userText = formatTurnUserText({
           goal: this.currentGoal,
@@ -694,201 +1126,51 @@ export class SessionActor {
         });
         note = undefined;
 
+        const reqId = ++this.nextReqId;
+        const turnIndex = turn++;
         const ac = new AbortController();
-        this.activeAbort = ac;
-        const parser = new StreamCommandParser();
-        let sawDone = false;
-        let sawWatch = false;
-        let sawAction = false;
-        let sawWait = false;
-        let sawKeep = false;
-        let actionsThisTick = 0;
-        let cappedTick = false;
-        const tickActionSigs: string[] = [];
-        let sawParseError: string | null = null;
-        let shouldReobserve = false;
-        let firstToken = false;
+        this.activeAborts.set(reqId, ac);
+        const runPromise = processRequest({
+          reqId,
+          turnIndex,
+          reqStartedAt: tickStart,
+          frame,
+          frameChanged,
+          previousJpegBase64,
+          escalateThink,
+          userText,
+          tracker,
+          streakAtLaunch,
+          ac,
+        }).finally(() => {
+          inFlight.delete(runPromise);
+          this.activeAborts.delete(reqId);
+          this.wakeSlotWaiter();
+        });
+        inFlight.add(runPromise);
 
-        if (escalateThink) {
-          this.emitStatus("thinking", "检测到重复操作，正在切换思考模式…");
-          this.recordTrace(epoch, `stuck_breaker: ${lastTickSig} (x${repeatStreak})`, "ok", undefined, tracker);
-        } else if (turn === 0 || this.tickTimestamps.length < 2) {
-          this.emitStatus("thinking", this.formatLiveLabel("正在看图思考…"));
-        }
-        tracker.mark("req_sent", this.nowMs());
-
-        try {
-          streamLoop: for await (const chunk of this.model.streamTurn(
-            {
-              systemPrompt: buildSystemPrompt(),
-              userText,
-              jpegBase64: frame.jpegBase64,
-              ...(previousJpegBase64 ? { previousJpegBase64 } : {}),
-              ...(escalateThink
-                ? { reasoningEffort: "medium" as const, temperature: 0.45, maxTokens: 1024 }
-                : repeatStreak >= 3
-                  ? { temperature: 0.35 }
-                  : {}),
-            },
-            ac.signal,
-          )) {
-            if (this.interruption.snapshot().epoch !== epoch) return;
-            if (!firstToken) {
-              firstToken = true;
-              this.lastBrainHealthyMs = this.nowMs();
-              tracker.mark("req_ack", this.lastBrainHealthyMs);
-            }
-            for (const res of parser.push(chunk)) {
-              if (!res.ok) {
-                sawParseError = res.raw;
-                this.recordTrace(epoch, res.raw, "blocked", `parse_error: ${res.reason}`, tracker);
-                continue;
-              }
-              const flow = await this.executeParsed(res.command, epoch, frame.seq, tracker);
-              if (flow === "abort") return;
-              if (flow === "reobserve") {
-                shouldReobserve = true;
-                ac.abort();
-                break streamLoop;
-              }
-              if (flow === "done") sawDone = true;
-              if (flow === "watch") sawWatch = true;
-              if (flow === "wait") sawWait = true;
-              if (flow === "keep") sawKeep = true;
-              if (flow === "action") {
-                sawAction = true;
-                tickActionSigs.push(normalizeCommandSignature(res.command));
-                actionsThisTick += 1;
-                if (actionsThisTick >= this.maxActionsPerTick) {
-                  cappedTick = true;
-                  ac.abort();
-                  break streamLoop;
-                }
-              }
-            }
-          }
-          if (!shouldReobserve && !cappedTick) {
-            for (const res of parser.flush()) {
-              if (!res.ok) {
-                sawParseError = res.raw;
-                this.recordTrace(epoch, res.raw, "blocked", `parse_error: ${res.reason}`, tracker);
-                continue;
-              }
-              const flow = await this.executeParsed(res.command, epoch, frame.seq, tracker);
-              if (flow === "abort") return;
-              if (flow === "reobserve") {
-                shouldReobserve = true;
-                break;
-              }
-              if (flow === "done") sawDone = true;
-              if (flow === "watch") sawWatch = true;
-              if (flow === "wait") sawWait = true;
-              if (flow === "keep") sawKeep = true;
-              if (flow === "action") {
-                sawAction = true;
-                tickActionSigs.push(normalizeCommandSignature(res.command));
-                actionsThisTick += 1;
-                if (actionsThisTick >= this.maxActionsPerTick) break;
-              }
-            }
-          }
-        } catch (err) {
-          if (shouldReobserve || cappedTick) {
-            // Intentionally aborted remaining lines to sample a fresh live frame.
-          } else if (ac.signal.aborted || this.interruption.snapshot().epoch !== epoch) {
-            return;
+        if (effectiveDepth === 1) {
+          await runPromise;
+          const after = this.nowMs();
+          if (this.pipelineDepth === 1) {
+            const minEnd = Math.max(after + this.settleDelayMs, tickStart + this.minTickMs);
+            nextLaunchAt = Math.max(nextLaunchAt, minEnd);
           } else {
-            const msg = redactSecrets(err instanceof Error ? err.message : String(err));
-            this.interruption.finishTask();
-            this.continuous = false;
-            await this.releaseHeldNow();
-            this.listener.onError?.(msg);
-            this.emitStatus("idle", `模型调用失败: ${msg.slice(0, 32)}`);
-            return;
+            nextLaunchAt = after;
           }
-        } finally {
-          if (this.activeAbort === ac) this.activeAbort = null;
-        }
-
-        const tickEnd = this.nowMs();
-        this.lastBrainHealthyMs = tickEnd;
-        this.prevFrameSeq = frame.seq;
-        if (frame.thumbBase64) this.prevThumbBase64 = frame.thumbBase64;
-        if (firstToken) {
-          this.tickTimestamps.push(tickEnd);
-          if (this.tickTimestamps.length > 6) this.tickTimestamps.shift();
-        }
-
-        if (shouldReobserve) {
-          consecutiveStale += 1;
-          if (consecutiveStale > 4) {
-            this.interruption.finishTask();
-            this.continuous = false;
-            await this.releaseHeldNow();
-            this.emitStatus("idle", "画面持续变化，已暂停等待确认");
-            return;
-          }
-          note = "Previous target region changed before clicking; re-observe the fresh frame.";
-          continue;
-        }
-        consecutiveStale = 0;
-
-        if (sawDone || sawWatch) return;
-
-        if (sawAction) {
-          consecutiveParseErrors = 0;
-          staticTicks = 0;
-          this.consecutiveWatchExpiries = 0;
-          const sig = tickActionSigs.join(" ; ");
-          if (sig && sig === lastTickSig) {
-            repeatStreak += 1;
-          } else {
-            lastTickSig = sig;
-            repeatStreak = sig ? 1 : 0;
-          }
-          this.emitStatus("active", this.formatLiveLabel("执行中"));
-        } else if (sawKeep) {
-          consecutiveParseErrors = 0;
-          repeatStreak = 0;
-          lastTickSig = "";
-          this.emitStatus("active", this.formatLiveLabel("执行中"));
-          if (!frameChanged && this.heldKeys.size === 0 && this.heldButtons.size === 0) {
-            staticTicks += 1;
-            const backoff = Math.min(1200, 350 + staticTicks * 200);
-            await this.waitForFrameOrTimeout(backoff);
-            continue;
-          }
-          staticTicks = 0;
-        } else if (sawWait) {
-          consecutiveParseErrors = 0;
-          continue;
-        } else if (sawParseError !== null && (this.continuous || consecutiveParseErrors < 3)) {
-          consecutiveParseErrors += 1;
-          note = `Your last output was not a valid command ("${sawParseError.slice(0, 60)}"). Reply ONLY with 1-3 raw commands such as keep, wait 1500, hold w, click X Y, or done "summary".`;
-          await this.sleepMs(Math.min(1500, 250 * consecutiveParseErrors));
-          continue;
-        } else if (this.continuous && !firstToken) {
-          await this.sleepMs(350);
-          continue;
         } else {
-          if (this.interruption.snapshot().epoch === epoch && this.interruption.snapshot().phase === "active") {
-            this.interruption.finishTask();
-            this.continuous = false;
-            await this.releaseHeldNow();
-            this.emitStatus("idle", sawParseError ? "模型输出格式异常，已暂停" : "已结束");
-          }
-          return;
+          nextLaunchAt = tickStart + this.targetTickMs;
         }
-
-        const elapsed = this.nowMs() - tickStart;
-        const pad = Math.max(this.settleDelayMs, this.minTickMs - elapsed);
-        if (pad > 0) {
-          await this.waitForFrameOrTimeout(pad);
-        }
-        tracker.mark("next_frame", this.nowMs());
       }
+
+      if (inFlight.size > 0) {
+        await Promise.allSettled(Array.from(inFlight));
+      }
+      await execChain;
     } finally {
-      this.stopHoldRenewer();
+      if (this.interruption.snapshot().epoch === epoch) {
+        this.stopHoldRenewer();
+      }
     }
   }
 
@@ -897,6 +1179,7 @@ export class SessionActor {
     epoch: number,
     baseFrameSeq: number,
     tracker: TimingTracker,
+    reqId: number,
   ): Promise<"continue" | "action" | "wait" | "keep" | "done" | "watch" | "reobserve" | "abort"> {
     if (this.interruption.snapshot().epoch !== epoch) return "abort";
     tracker.mark("line_ready", this.nowMs());
@@ -930,19 +1213,30 @@ export class SessionActor {
           this.recordTrace(epoch, cmd.raw, "blocked", "system action unsupported", tracker);
           return "continue";
         }
-        this.emitStatus("active", isApp ? `正在打开：${cmd.name.slice(0, 20)}` : "正在打开网页…");
-        const res = await fn(isApp ? cmd.name : cmd.url);
-        tracker.mark("act_done", this.nowMs());
-        if (res.ok) {
-          this.history.push(`${cmd.raw} -> OK: ${res.message}`);
-          this.recordTrace(epoch, cmd.raw, "ok", undefined, tracker);
-          // Give web pages slightly longer to paint before the next screenshot.
-          await this.sleepMs(isApp ? 600 : 1500);
-          return this.interruption.snapshot().epoch === epoch ? "action" : "abort";
+        this.abortOtherInFlight(reqId);
+        this.blockingActionEpoch = epoch;
+        try {
+          this.emitStatus("active", isApp ? `正在打开：${cmd.name.slice(0, 20)}` : "正在打开网页…");
+          const res = await fn(isApp ? cmd.name : cmd.url);
+          const doneAt = this.nowMs();
+          tracker.mark("act_done", doneAt);
+          if (res.ok) {
+            this.lastCommittedNav = { reqId, atMs: doneAt };
+            this.history.push(`${cmd.raw} -> OK: ${res.message}`);
+            this.recordTrace(epoch, cmd.raw, "ok", undefined, tracker);
+            const settle = isApp ? 600 : 1500;
+            this.pauseLaunchUntilMs = Math.max(this.pauseLaunchUntilMs, doneAt + settle);
+            // Give web pages slightly longer to paint before the next screenshot.
+            await this.sleepMs(settle);
+            return this.interruption.snapshot().epoch === epoch ? "action" : "abort";
+          }
+          this.history.push(`${cmd.raw} -> FAILED: ${res.message}`);
+          this.recordTrace(epoch, cmd.raw, "blocked", res.message, tracker);
+          return "action";
+        } finally {
+          if (this.blockingActionEpoch === epoch) this.blockingActionEpoch = 0;
+          this.wakeSlotWaiter();
         }
-        this.history.push(`${cmd.raw} -> FAILED: ${res.message}`);
-        this.recordTrace(epoch, cmd.raw, "blocked", res.message, tracker);
-        return "action";
       }
       case "keep":
         return "keep";
@@ -955,18 +1249,34 @@ export class SessionActor {
       }
       case "wait": {
         const hasHeld = this.heldKeys.size > 0 || this.heldButtons.size > 0;
-        // Never stay blind for long while holding a movement key — sample fresh frames at ~5 Hz.
-        const cap = hasHeld ? 180 : this.continuous ? 2500 : 10000;
+        const pipelinedContinuous = this.pipelineDepth > 1 && this.continuous;
+        // Never stay blind while holding a key; in continuous pipelined mode keep short trailing
+        // waits (e.g. `wait 400` after a click) from stalling the next overlapped frame.
+        const cap = hasHeld ? 180 : pipelinedContinuous && cmd.ms < 1200 ? 200 : this.continuous ? 2500 : 10000;
         const clamped = Math.min(cmd.ms, cap);
-        if (!hasHeld && clamped >= 500) {
+        const isBlockingWait = !hasHeld && (pipelinedContinuous ? clamped >= 1200 : clamped >= 500);
+        if (isBlockingWait) {
+          this.abortOtherInFlight(reqId);
+          this.blockingActionEpoch = epoch;
           const sec = (clamped / 1000).toFixed(1).replace(/\.0$/, "");
           this.emitStatus("thinking", `等待 ${sec} 秒…`);
         }
+        if (isBlockingWait || !pipelinedContinuous) {
+          this.pauseLaunchUntilMs = Math.max(this.pauseLaunchUntilMs, this.nowMs() + clamped);
+        }
         this.recordTrace(epoch, cmd.raw, "ok", undefined, tracker);
-        await this.sleepMs(clamped);
+        try {
+          await this.sleepMs(clamped);
+        } finally {
+          if (isBlockingWait) {
+            if (this.blockingActionEpoch === epoch) this.blockingActionEpoch = 0;
+            this.wakeSlotWaiter();
+          }
+        }
         return this.interruption.snapshot().epoch === epoch ? (hasHeld ? "action" : "wait") : "abort";
       }
       case "done":
+        this.abortOtherInFlight(reqId);
         this.continuous = false;
         this.interruption.finishTask();
         await this.releaseHeldNow();
@@ -976,6 +1286,7 @@ export class SessionActor {
         this.listener.onHandEvent?.(`hand.done: ${cmd.summary || this.currentGoal}`);
         return "done";
       case "watch": {
+        this.abortOtherInFlight(reqId);
         const watchId = `w_${++this.watchSeq}`;
         this.waitingWatchId = watchId;
         this.waitingWatchEpoch = epoch;
@@ -1014,8 +1325,20 @@ export class SessionActor {
         });
 
         if (outcome.status === "executed") {
+          const doneAt = this.nowMs();
           this.trackExecutedAction(cmd.action);
-          tracker.mark("act_done", this.nowMs());
+          if (cmd.action.kind === "click" && cmd.action.x !== undefined && cmd.action.y !== undefined) {
+            this.lastCommittedClick = {
+              reqId,
+              x: cmd.action.x,
+              y: cmd.action.y,
+              button: cmd.action.button,
+              atMs: doneAt,
+            };
+          } else if (cmd.action.kind === "type_text") {
+            this.lastCommittedType = { reqId, text: cmd.action.text, atMs: doneAt };
+          }
+          tracker.mark("act_done", doneAt);
           if (cmd.target) {
             this.listener.onOverlay?.({ kind: "click_pulse", x: cmd.target.x, y: cmd.target.y });
           }
@@ -1025,31 +1348,51 @@ export class SessionActor {
         }
 
         if (outcome.status === "needs_confirmation") {
-          const item = outcome.confirmation;
-          this.emitStatus("confirming", `等待确认：${item.summary}`);
-          this.listener.onConfirmationRequired?.(item);
-          const approved = await this.waitForConfirmation(item);
-          if (!approved || this.interruption.snapshot().epoch !== epoch) {
-            this.history.push(`cancelled(confirm): ${cmd.raw}`);
-            this.recordTrace(epoch, cmd.raw, "blocked", "confirmation_rejected", tracker);
-            return this.interruption.snapshot().epoch === epoch ? "continue" : "abort";
+          this.abortOtherInFlight(reqId);
+          this.blockingActionEpoch = epoch;
+          try {
+            const item = outcome.confirmation;
+            this.emitStatus("confirming", `等待确认：${item.summary}`);
+            this.listener.onConfirmationRequired?.(item);
+            const approved = await this.waitForConfirmation(item);
+            if (!approved || this.interruption.snapshot().epoch !== epoch) {
+              this.history.push(`cancelled(confirm): ${cmd.raw}`);
+              this.recordTrace(epoch, cmd.raw, "blocked", "confirmation_rejected", tracker);
+              return this.interruption.snapshot().epoch === epoch ? "continue" : "abort";
+            }
+            const retry = await this.dispatcher.dispatch({
+              epoch,
+              action: cmd.action,
+              nowMs: this.nowMs(),
+              baseFrameSeq,
+              target: cmd.target,
+              confirmationId: item.id,
+            });
+            if (retry.status === "executed") {
+              const doneAt = this.nowMs();
+              this.trackExecutedAction(cmd.action);
+              if (cmd.action.kind === "click" && cmd.action.x !== undefined && cmd.action.y !== undefined) {
+                this.lastCommittedClick = {
+                  reqId,
+                  x: cmd.action.x,
+                  y: cmd.action.y,
+                  button: cmd.action.button,
+                  atMs: doneAt,
+                };
+              } else if (cmd.action.kind === "type_text") {
+                this.lastCommittedType = { reqId, text: cmd.action.text, atMs: doneAt };
+              }
+              tracker.mark("act_done", doneAt);
+              this.pushHistory(cmd.raw);
+              this.recordTrace(epoch, cmd.raw, "ok", undefined, tracker);
+              return "action";
+            }
+            this.recordTrace(epoch, cmd.raw, "blocked", "reason" in retry ? retry.reason : "failed", tracker);
+            return "abort";
+          } finally {
+            if (this.blockingActionEpoch === epoch) this.blockingActionEpoch = 0;
+            this.wakeSlotWaiter();
           }
-          const retry = await this.dispatcher.dispatch({
-            epoch,
-            action: cmd.action,
-            nowMs: this.nowMs(),
-            baseFrameSeq,
-            target: cmd.target,
-            confirmationId: item.id,
-          });
-          if (retry.status === "executed") {
-            tracker.mark("act_done", this.nowMs());
-            this.pushHistory(cmd.raw);
-            this.recordTrace(epoch, cmd.raw, "ok", undefined, tracker);
-            return "action";
-          }
-          this.recordTrace(epoch, cmd.raw, "blocked", "reason" in retry ? retry.reason : "failed", tracker);
-          return "abort";
         }
 
         if (outcome.status === "stale") {

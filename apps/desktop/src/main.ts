@@ -169,6 +169,28 @@ function sendHud(channel: string, payload: unknown): void {
   }
 }
 
+function computeHudTopInset(display: Electron.Display): number {
+  const workAreaTop = Math.max(0, display.workArea.y - display.bounds.y);
+  // Built-in MacBook displays can hide the menu bar in fullscreen while keeping the physical
+  // camera notch (~32-37 pt tall), so keep a safe minimum clearance on macOS internal screens.
+  const notchFloor = process.platform === "darwin" && display.internal ? 38 : 0;
+  return Math.max(workAreaTop, notchFloor) + 10;
+}
+
+function syncHudLayout(): number {
+  const display = screen.getPrimaryDisplay();
+  const topInset = computeHudTopInset(display);
+  if (hudWindow && !hudWindow.isDestroyed()) {
+    const cur = hudWindow.getBounds();
+    const target = display.bounds;
+    if (cur.x !== target.x || cur.y !== target.y || cur.width !== target.width || cur.height !== target.height) {
+      hudWindow.setBounds(target, false);
+    }
+    hudWindow.webContents.send("osd:layout", { topInset });
+  }
+  return topInset;
+}
+
 function createHudWindow(): BrowserWindow {
   const display = screen.getPrimaryDisplay();
   const win = new BrowserWindow({
@@ -317,6 +339,8 @@ async function bootRuntime(): Promise<void> {
     },
     {
       environmentHint,
+      pipelineDepth: cfg.pipelineDepth,
+      targetTickMs: cfg.targetTickMs,
       openApp: async (name) => {
         const res = await openAppViaOs(name);
         appendTrace({ kind: "system_action", op: "open_app", name, ...res, tsMs: Date.now() });
@@ -406,6 +430,10 @@ async function bootRuntime(): Promise<void> {
       reasoningEffort: cfg.reasoningEffort ?? "default",
       maxEdge: cfg.maxEdge,
       jpegQuality: cfg.jpegQuality,
+      pipelineDepth: cfg.pipelineDepth,
+      targetTickMs: cfg.targetTickMs,
+      topInset: computeHudTopInset(screen.getPrimaryDisplay()),
+      hudBounds: hudWindow && !hudWindow.isDestroyed() ? hudWindow.getBounds() : null,
       hasDeepSeek: Boolean(cfg.deepseekApiKey),
       hasQwen: Boolean(cfg.dashscopeApiKey),
       perms,
@@ -501,8 +529,16 @@ app.whenReady().then(() => {
   hudWindow = createHudWindow();
 
   hudWindow.webContents.once("did-finish-load", () => {
+    syncHudLayout();
     void bootRuntime();
   });
+
+  const handleDisplayChange = () => {
+    syncHudLayout();
+  };
+  screen.on("display-metrics-changed", handleDisplayChange);
+  screen.on("display-added", handleDisplayChange);
+  screen.on("display-removed", handleDisplayChange);
 
   // Global emergency stop (Esc is intentionally left untouched for games and apps).
   globalShortcut.register("Control+Alt+.", () => {

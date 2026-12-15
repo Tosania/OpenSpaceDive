@@ -22,14 +22,24 @@ body {
 
 .hud-stack {
   position: fixed;
-  top: 16px;
+  top: var(--hud-top, 48px);
   left: 50%;
   transform: translateX(-50%);
+  max-width: calc(100vw - 24px);
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 8px;
   pointer-events: none;
+}
+
+.drag-handle {
+  cursor: grab;
+  touch-action: none;
+}
+
+.drag-handle.dragging {
+  cursor: grabbing;
 }
 
 .interactive {
@@ -93,7 +103,10 @@ body {
 .btn:hover { background: rgba(255, 255, 255, 0.24); }
 .btn.accent { background: #0284c7; }
 .btn.accent:hover { background: #0369a1; }
+.btn.on { background: #0f766e; }
+.btn.on:hover { background: #115e59; }
 .btn.mic.on { background: #16a34a; }
+.btn.mic.on:hover { background: #15803d; }
 .btn.warn { background: #d97706; }
 .btn.warn:hover { background: #b45309; }
 .btn.danger { background: #dc2626; }

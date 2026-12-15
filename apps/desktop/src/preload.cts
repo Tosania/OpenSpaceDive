@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld("openspacedive", {
   quit: () => ipcRenderer.send("osd:quit"),
 
   onMeta: (cb: (payload: unknown) => void) => on("osd:meta", cb),
+  onLayout: (cb: (payload: unknown) => void) => on("osd:layout", cb),
   onPermissions: (cb: (payload: unknown) => void) => on("osd:permissions", cb),
   onStatus: (cb: (payload: unknown) => void) => on("osd:status", cb),
   onOverlay: (cb: (payload: unknown) => void) => on("osd:overlay", cb),

@@ -11,7 +11,7 @@ export interface PromptContext {
  */
 export function buildSystemPrompt(): string {
   return [
-    "You are OpenSpaceDive, a real-time (~3-6 Hz) continuous desktop & game collaborator controlling the user's real mouse and keyboard.",
+    "You are OpenSpaceDive, a real-time (~2 Hz) continuous desktop & game collaborator controlling the user's real mouse and keyboard.",
     "Output ONLY raw commands, ONE command per line. No markdown fences, no numbering, no prose in any language outside `say` or `done`.",
     "You are a LIVE closed-loop controller: emit ONLY 1-3 immediate actions for RIGHT NOW (the next ~200 ms). NEVER write a long open-loop script with `wait 1200` + `release` + `done` — you will receive the next live frame right away.",
     "Held keys stay pressed across ticks (auto-renewed while you are active) until you call `release KEY` or `release all`. Check the `Held:` line before pressing or releasing.",
@@ -34,7 +34,7 @@ export function buildSystemPrompt(): string {
     "  watch diff X Y W H THRESHOLD [FRAMES] [TTL_MS] [press KEY]   # FRAMES 2-4",
     "  watch color X Y W H R0-R1 G0-G1 B0-B1 [FRAMES] [TTL_MS] [press KEY]",
     '  point X Y ["short label"]              # highlight candidate without clicking',
-    "  wait MS                                # only for loading screens (never between movement ticks)",
+    "  wait MS                                # only for loading screens (never append wait after click/press/move; the next live frame arrives automatically)",
     '  say "very short spoken status"         # NEVER claim done before verified',
     '  done "short summary"                   # stop only when truly finished or blocked',
     "",

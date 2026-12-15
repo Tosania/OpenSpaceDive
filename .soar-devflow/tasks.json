@@ -254,6 +254,23 @@
       "doc_url": "https://aiiwq1ptd3e.feishu.cn/wiki/E8f3wHZdAieMnxkL3OJczciOnWb",
       "doc_id": "",
       "node_token": "E8f3wHZdAieMnxkL3OJczciOnWb"
+    },
+    {
+      "id": "OSD-11",
+      "title": "适配 MacBook 刘海安全区（支持拖动悬浮条）与 2 Hz 双路重叠流水线",
+      "category": "核心调度与模型",
+      "priority": "P0·架构前置",
+      "stage": "阶段二·核心能力",
+      "ai_hours": 1.0,
+      "ai_range": "0.8-1.2h",
+      "human_hours": 0.3,
+      "accept": "悬浮窗口保持全屏坐标 1:1 对齐的同时，顶部悬浮条自动避开 MacBook 刘海与菜单栏并随屏幕变化更新；支持按住状态条拖动与双击回正；SessionActor 支持默认最多 3 路重叠流水线（targetTickMs=440，稳态约 2 路在途）并具备新请求覆盖旧响应、动作串行化与重叠帧防重复点击，实测流式决策频率可达 ~2 Hz",
+      "code_doc": "apps/desktop/src/main.ts, apps/desktop/src/preload.cts, apps/desktop/src/config.ts, apps/desktop/src/renderer/, packages/core/src/session.ts, packages/core/src/prompt.ts, packages/core/test/session.test.ts, scripts/run-mac.sh",
+      "guid": "bbf2a258-2148-42fe-ba4c-63fb7bf14efc",
+      "url": "https://applink.feishu.cn/client/todo/detail?guid=bbf2a258-2148-42fe-ba4c-63fb7bf14efc&suite_entity_num=t100013",
+      "doc_url": "https://aiiwq1ptd3e.feishu.cn/wiki/J3bswNhR9iVsClkShhEcQN3PneE",
+      "doc_id": "RrbGdS0ZdoRingxpTL1chsmtnSe",
+      "node_token": "J3bswNhR9iVsClkShhEcQN3PneE"
     }
   ],
   "grid_view_id": "vewUVjjmQc"

@@ -4,6 +4,7 @@ import { OverlayCanvas } from "./overlay-canvas.js";
 const api = window.openspacedive;
 const canvas = new OverlayCanvas(document.getElementById("overlay-canvas"));
 
+const hudStack = document.querySelector(".hud-stack");
 const dot = document.getElementById("dot");
 const label = document.getElementById("label");
 const autoBtn = document.getElementById("auto-btn");
@@ -32,6 +33,9 @@ const confirmYes = document.getElementById("confirm-yes");
 const confirmNo = document.getElementById("confirm-no");
 
 const hovered = new Set();
+let minTop = 48;
+let customPos = null;
+let dragState = null;
 let activeConfirm = null;
 let confirmTimer = null;
 let sayTimer = null;
@@ -43,9 +47,112 @@ function updatePointerPassThrough() {
   for (const el of hovered) {
     if (el.classList.contains("hidden")) hovered.delete(el);
   }
-  const interactiveOpen = !goalForm.classList.contains("hidden") || hovered.size > 0;
+  const interactiveOpen = Boolean(dragState) || !goalForm.classList.contains("hidden") || hovered.size > 0;
   api.setIgnoreMouse(!interactiveOpen);
 }
+
+function applyCustomPosition(left, top) {
+  const rect = hudStack.getBoundingClientRect();
+  const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
+  const maxTop = Math.max(minTop, window.innerHeight - rect.height - 8);
+  const clampedLeft = Math.max(8, Math.min(maxLeft, Math.round(left)));
+  const clampedTop = Math.max(minTop, Math.min(maxTop, Math.round(top)));
+  customPos = { left: clampedLeft, top: clampedTop };
+  hudStack.style.transform = "none";
+  hudStack.style.left = `${clampedLeft}px`;
+  hudStack.style.top = `${clampedTop}px`;
+}
+
+function clampCustomPosition() {
+  if (!customPos) return;
+  applyCustomPosition(customPos.left, customPos.top);
+}
+
+function resetHudPosition() {
+  customPos = null;
+  hudStack.style.left = "";
+  hudStack.style.top = "";
+  hudStack.style.transform = "";
+}
+
+for (const handle of [dot, label]) {
+  handle.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0) return;
+    ev.preventDefault();
+    const rect = hudStack.getBoundingClientRect();
+    dragState = {
+      pointerId: ev.pointerId,
+      handle,
+      startX: ev.clientX,
+      startY: ev.clientY,
+      originLeft: rect.left,
+      originTop: rect.top,
+      moved: false,
+    };
+    try {
+      handle.setPointerCapture(ev.pointerId);
+    } catch {
+      // ignore if capture is unavailable
+    }
+    updatePointerPassThrough();
+  });
+
+  handle.addEventListener("pointermove", (ev) => {
+    if (!dragState || ev.pointerId !== dragState.pointerId) return;
+    const dx = ev.clientX - dragState.startX;
+    const dy = ev.clientY - dragState.startY;
+    if (!dragState.moved && Math.hypot(dx, dy) >= 3) {
+      dragState.moved = true;
+      handle.classList.add("dragging");
+    }
+    if (dragState.moved) {
+      applyCustomPosition(dragState.originLeft + dx, dragState.originTop + dy);
+    }
+  });
+
+  const finishDrag = (ev) => {
+    if (!dragState || ev.pointerId !== dragState.pointerId) return;
+    dragState.handle.classList.remove("dragging");
+    try {
+      if (handle.hasPointerCapture(ev.pointerId)) {
+        handle.releasePointerCapture(ev.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+    dragState = null;
+    hovered.clear();
+    for (const el of document.querySelectorAll(".interactive")) {
+      if (el.classList.contains("hidden")) continue;
+      const r = el.getBoundingClientRect();
+      if (ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom) {
+        hovered.add(el);
+      }
+    }
+    updatePointerPassThrough();
+  };
+
+  handle.addEventListener("pointerup", finishDrag);
+  handle.addEventListener("pointercancel", finishDrag);
+  handle.addEventListener("dblclick", (ev) => {
+    ev.preventDefault();
+    resetHudPosition();
+  });
+}
+
+if (typeof api.onLayout === "function") {
+  api.onLayout((layout) => {
+    if (layout && typeof layout.topInset === "number" && Number.isFinite(layout.topInset)) {
+      minTop = Math.max(8, Math.round(layout.topInset));
+      document.documentElement.style.setProperty("--hud-top", `${minTop}px`);
+      clampCustomPosition();
+    }
+  });
+}
+
+window.addEventListener("resize", () => {
+  clampCustomPosition();
+});
 
 for (const el of document.querySelectorAll(".interactive")) {
   el.addEventListener("mouseenter", () => {
@@ -68,6 +175,7 @@ function showSay(text, isError = false) {
 
 function openGoalForm() {
   goalForm.classList.remove("hidden");
+  clampCustomPosition();
   api.setIgnoreMouse(false);
   api.setFocusable(true);
   goalInput.value = "";
@@ -170,6 +278,7 @@ permBtn.addEventListener("click", async () => {
   const willShow = permCard.classList.contains("hidden");
   permCard.classList.toggle("hidden", !willShow);
   if (willShow) {
+    clampCustomPosition();
     const p = await api.checkPermissions();
     renderPermissions(p);
   }
@@ -275,6 +384,7 @@ api.onStatus((status) => {
   autoBtn.classList.toggle("accent", !isRunning);
   const canResume = currentPhase === "yielded" || currentPhase === "stopped";
   resumeBtn.classList.toggle("hidden", !canResume);
+  clampCustomPosition();
 });
 
 api.onOverlay((cue) => {
@@ -286,6 +396,7 @@ api.onConfirmRequired((item) => {
   confirmSummary.textContent = `${item.summary}  (epoch #${item.epoch})`;
   confirmReason.textContent = item.reason || "";
   confirmCard.classList.remove("hidden");
+  clampCustomPosition();
   const total = Math.max(1000, item.expiresAtMs - item.createdAtMs);
   clearInterval(confirmTimer);
   const tick = () => {

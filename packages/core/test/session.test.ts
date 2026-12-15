@@ -544,3 +544,128 @@ test("SessionActor compresses repeated history, deduplicates say, and escalates 
   assert.ok(inputs[5]?.text.includes("STUCK BREAKER"));
   assert.equal(inputs[5]?.text.includes("Recent actions:"), false);
 });
+
+test("SessionActor pipelines overlapped requests, aborts older in-flight turn, and drops stale late actions", async () => {
+  const driver = new RecordingDriver();
+  let calls = 0;
+  let seq = 0;
+  let concurrent = 0;
+  let maxConcurrent = 0;
+  let req1Aborted = false;
+  let releaseReq1!: () => void;
+  const req1Gate = new Promise<void>((r) => {
+    releaseReq1 = r;
+  });
+
+  const model: VisionModelProvider = {
+    name: "fake-pipeline-order",
+    async *streamTurn(_input, signal) {
+      const id = ++calls;
+      concurrent += 1;
+      maxConcurrent = Math.max(maxConcurrent, concurrent);
+      try {
+        if (id === 1) {
+          signal.addEventListener("abort", () => {
+            req1Aborted = true;
+          });
+          await req1Gate;
+          // Emit even after abort to verify reqId ordering guard drops late actions.
+          yield "click 111 111\n";
+        } else if (id === 2) {
+          yield 'click 222 222\ndone "newer won"\n';
+          releaseReq1();
+        }
+      } finally {
+        concurrent -= 1;
+      }
+    },
+  };
+
+  const session = new SessionActor(
+    driver,
+    model,
+    async () => {
+      seq += 2;
+      return { seq, width: 768, height: 496, jpegBase64: `F_${seq}`, tsMs: Date.now() };
+    },
+    {},
+    { pipelineDepth: 2, targetTickMs: 20, holdRenewIntervalMs: 0 },
+  );
+
+  await session.startAutopilot("快速响应");
+  assert.equal(maxConcurrent, 2, "two vision requests must overlap in flight");
+  assert.equal(req1Aborted, true, "older in-flight request must be aborted once newer response runs");
+  const clicks = driver.calls
+    .filter((c) => c.method === "act")
+    .map((c) => (c.args as { action: { kind: string; x?: number; y?: number } }).action);
+  assert.equal(clicks.length, 1);
+  assert.equal(clicks[0]?.x, 222);
+  assert.equal(clicks[0]?.y, 222);
+});
+
+test("SessionActor skips duplicate one-shot click from an overlapped pre-commit frame", async () => {
+  const driver = new RecordingDriver();
+  const blockedReasons: string[] = [];
+  let calls = 0;
+  let seq = 0;
+  let markReq2Started!: () => void;
+  const req2Started = new Promise<void>((r) => {
+    markReq2Started = r;
+  });
+  let markReq1Committed!: () => void;
+  const req1Committed = new Promise<void>((r) => {
+    markReq1Committed = r;
+  });
+  let markReq2Checked!: () => void;
+  const req2Checked = new Promise<void>((r) => {
+    markReq2Checked = r;
+  });
+
+  const model: VisionModelProvider = {
+    name: "fake-pipeline-dedup",
+    async *streamTurn(_input, signal) {
+      const id = ++calls;
+      if (id === 1) {
+        await req2Started;
+        await new Promise((r) => setTimeout(r, 5));
+        if (!signal.aborted) yield "click 300 400\n";
+      } else if (id === 2) {
+        markReq2Started();
+        await req1Committed;
+        // Launched before req 1 clicked (300, 400); within 28 px -> must be skipped.
+        if (!signal.aborted) yield "click 310 406\n";
+      } else {
+        await req2Checked;
+        if (!signal.aborted) yield 'done "deduped"\n';
+      }
+    },
+  };
+
+  const session = new SessionActor(
+    driver,
+    model,
+    async () => {
+      seq += 2;
+      return { seq, width: 768, height: 496, jpegBase64: `F_${seq}`, tsMs: Date.now() };
+    },
+    {
+      onTrace: (t) => {
+        if (t.outcome === "ok" && t.raw === "click 300 400") markReq1Committed();
+        if (t.outcome === "blocked" && t.reason) {
+          blockedReasons.push(t.reason);
+          if (t.reason === "duplicate_overlapped_click") markReq2Checked();
+        }
+      },
+    },
+    { pipelineDepth: 2, targetTickMs: 20, holdRenewIntervalMs: 0 },
+  );
+
+  await session.startAutopilot("只点一次确认");
+  const clicks = driver.calls
+    .filter((c) => c.method === "act")
+    .map((c) => (c.args as { action: { kind: string; x?: number; y?: number } }).action);
+  assert.equal(clicks.length, 1, "overlapped duplicate click within 28 px must be skipped");
+  assert.equal(clicks[0]?.x, 300);
+  assert.equal(clicks[0]?.y, 400);
+  assert.ok(blockedReasons.includes("duplicate_overlapped_click"));
+});

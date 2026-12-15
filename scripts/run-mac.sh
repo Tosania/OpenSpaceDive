@@ -43,5 +43,11 @@ fi
 if [[ -n "${OSD_DISABLE_THINKING:-}" ]]; then
   OPEN_ARGS+=(--env "OSD_DISABLE_THINKING=${OSD_DISABLE_THINKING}")
 fi
+if [[ -n "${OSD_PIPELINE_DEPTH:-}" ]]; then
+  OPEN_ARGS+=(--env "OSD_PIPELINE_DEPTH=${OSD_PIPELINE_DEPTH}")
+fi
+if [[ -n "${OSD_TARGET_TICK_MS:-}" ]]; then
+  OPEN_ARGS+=(--env "OSD_TARGET_TICK_MS=${OSD_TARGET_TICK_MS}")
+fi
 
 exec env -u ELECTRON_RUN_AS_NODE open "${OPEN_ARGS[@]}"

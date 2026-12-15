@@ -15,6 +15,8 @@ export interface DesktopConfig {
   fps: number;
   maxEdge: number;
   jpegQuality: number;
+  pipelineDepth: number;
+  targetTickMs: number;
 }
 
 function parseDotEnv(filePath: string): Record<string, string> {
@@ -71,5 +73,7 @@ export function loadConfig(repoRoot: string, defaultRealInput = false): DesktopC
     fps: num("OSD_FPS", 15, 1, 60),
     maxEdge: num("OSD_MAX_EDGE", 768, 544, 2560),
     jpegQuality: num("OSD_JPEG_QUALITY", 60, 30, 95),
+    pipelineDepth: num("OSD_PIPELINE_DEPTH", 3, 1, 4),
+    targetTickMs: num("OSD_TARGET_TICK_MS", 440, 150, 2000),
   };
 }
