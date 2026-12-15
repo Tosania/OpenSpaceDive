@@ -3,16 +3,46 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>OpenSpaceDive HUD</title>
+    <title>OpenSpaceDive Overlay</title>
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
-    <div id="pill" class="pill interactive">
-      <span id="dot" class="dot"></span>
-      <span id="label" class="label">正在启动 OpenSpaceDive…</span>
-      <button id="mic-btn" class="btn" title="测试回声消除麦克风">开麦测试</button>
-      <button id="stop-btn" class="btn danger" title="立即释放所有按键">急停</button>
+    <canvas id="overlay-canvas"></canvas>
+
+    <div class="hud-stack">
+      <div id="pill" class="pill interactive">
+        <span id="dot" class="dot idle"></span>
+        <span id="label" class="label">正在启动 OpenSpaceDive…</span>
+        <button id="resume-btn" class="btn accent hidden">继续</button>
+        <button id="ask-btn" class="btn" title="输入文字指令">输入</button>
+        <button id="mic-btn" class="btn mic" title="开启或关闭实时语音">开麦</button>
+        <button id="stop-btn" class="btn danger" title="Ctrl+Alt+. 立即释放所有按键">急停</button>
+      </div>
+
+      <form id="goal-form" class="goal-form interactive hidden">
+        <input id="goal-input" type="text" placeholder="输入指令，例如：帮我保存表格 / 盯着弹窗出现按空格" autocomplete="off" />
+        <button type="submit" class="btn accent">执行</button>
+        <button id="goal-cancel" type="button" class="btn">取消</button>
+      </form>
+
+      <div id="transcript" class="toast subtle hidden"></div>
+      <div id="say-toast" class="toast hidden"></div>
+
+      <div id="confirm-card" class="confirm-card interactive hidden">
+        <div class="confirm-title">需要你确认的高风险操作</div>
+        <div id="confirm-summary" class="confirm-summary"></div>
+        <div id="confirm-reason" class="confirm-reason"></div>
+        <div class="confirm-bar-track"><div id="confirm-bar" class="confirm-bar"></div></div>
+        <div class="confirm-foot">
+          <span id="confirm-note" class="confirm-note">超时将自动取消，绝不会自动执行</span>
+          <div class="confirm-actions">
+            <button id="confirm-no" class="btn">取消</button>
+            <button id="confirm-yes" class="btn danger">确认执行</button>
+          </div>
+        </div>
+      </div>
     </div>
-    <script src="./renderer.js"></script>
+
+    <script type="module" src="./renderer.js"></script>
   </body>
 </html>

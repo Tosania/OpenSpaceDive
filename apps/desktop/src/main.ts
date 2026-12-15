@@ -1,42 +1,184 @@
-import { existsSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BrowserWindow, app, globalShortcut, ipcMain, screen } from "electron";
-import { redactSecrets } from "@openspacedive/core";
+import WebSocket from "ws";
+import {
+  OpenAICompatibleVisionProvider,
+  QwenRealtimeClient,
+  SessionActor,
+  redactSecrets,
+  type DriverAction,
+  type DriverClient,
+  type DriverResponse,
+  type OverlayCue,
+  type WatchSpec,
+  type WebSocketLike,
+} from "@openspacedive/core";
+import { loadConfig } from "./config.js";
 import { DriverProcess } from "./driver-process.js";
+import { FrameReader } from "./frame-reader.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(__dirname, "..", "..", "..");
 
 let hudWindow: BrowserWindow | null = null;
 let driver: DriverProcess | null = null;
+let session: SessionActor | null = null;
+let qwen: QwenRealtimeClient | null = null;
+let frameReader: FrameReader | null = null;
+let lastFrameSize = { width: 1280, height: 720 };
+let traceFilePath: string | null = null;
 
 function resolveDriverBinary(): string {
   const exe = process.platform === "win32" ? "openspacedive-driver.exe" : "openspacedive-driver";
-  const repoRoot = resolve(__dirname, "..", "..", "..");
   const release = join(repoRoot, "driver", "target", "release", exe);
   if (existsSync(release)) return release;
   return join(repoRoot, "driver", "target", "debug", exe);
 }
 
+function initTraceFile(): string {
+  const dir = join(repoRoot, "runs");
+  mkdirSync(dir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  return join(dir, `session-${stamp}.jsonl`);
+}
+
+function appendTrace(obj: unknown): void {
+  if (!traceFilePath) return;
+  try {
+    appendFileSync(traceFilePath, JSON.stringify(obj) + "\n", "utf8");
+  } catch {
+    // ignore trace disk write errors
+  }
+}
+
+/**
+ * Maps coordinates from downscaled screenshot pixels (`lastFrameSize`) to the OS input space:
+ * - macOS CGEventPost expects logical display points (`bounds.width x bounds.height`).
+ * - Windows SendInput (ABSOLUTE | VIRTUALDESK) expects physical pixels (`bounds * scaleFactor`).
+ */
+function frameToInputPoint(x: number, y: number): { x: number; y: number } {
+  const d = screen.getPrimaryDisplay();
+  const mult = process.platform === "win32" ? d.scaleFactor : 1;
+  const targetW = d.bounds.width * mult;
+  const targetH = d.bounds.height * mult;
+  const ox = d.bounds.x * mult;
+  const oy = d.bounds.y * mult;
+  return {
+    x: ox + (x / Math.max(1, lastFrameSize.width)) * targetW,
+    y: oy + (y / Math.max(1, lastFrameSize.height)) * targetH,
+  };
+}
+
+function frameToOverlayPoint(x: number, y: number): { x: number; y: number } {
+  const d = screen.getPrimaryDisplay();
+  return {
+    x: (x / Math.max(1, lastFrameSize.width)) * d.bounds.width,
+    y: (y / Math.max(1, lastFrameSize.height)) * d.bounds.height,
+  };
+}
+
+function scaleAction(action: DriverAction): DriverAction {
+  switch (action.kind) {
+    case "move_to": {
+      const p = frameToInputPoint(action.x, action.y);
+      return { ...action, x: p.x, y: p.y };
+    }
+    case "click":
+    case "mouse_down":
+    case "mouse_up":
+    case "scroll": {
+      if (action.x === undefined || action.y === undefined) return action;
+      const p = frameToInputPoint(action.x, action.y);
+      return { ...action, x: p.x, y: p.y };
+    }
+    case "drag_to": {
+      const a = frameToInputPoint(action.x1, action.y1);
+      const b = frameToInputPoint(action.x2, action.y2);
+      return { ...action, x1: a.x, y1: a.y, x2: b.x, y2: b.y };
+    }
+    default:
+      return action;
+  }
+}
+
+function scaleCue(cue: OverlayCue): OverlayCue {
+  switch (cue.kind) {
+    case "candidate":
+    case "confirmed":
+    case "click_pulse": {
+      const p = frameToOverlayPoint(cue.x, cue.y);
+      return { ...cue, x: p.x, y: p.y };
+    }
+    case "watch_roi": {
+      const a = frameToOverlayPoint(cue.roi.x, cue.roi.y);
+      const b = frameToOverlayPoint(cue.roi.x + cue.roi.w, cue.roi.y + cue.roi.h);
+      return {
+        ...cue,
+        roi: { x: a.x, y: a.y, w: Math.max(1, b.x - a.x), h: Math.max(1, b.y - a.y) },
+      };
+    }
+    default:
+      return cue;
+  }
+}
+
+class ScaledDriverClient implements DriverClient {
+  constructor(private readonly inner: DriverClient) {}
+
+  act(epoch: number, action: DriverAction): Promise<DriverResponse> {
+    return this.inner.act(epoch, scaleAction(action));
+  }
+  setEpoch(epoch: number): Promise<DriverResponse> {
+    return this.inner.setEpoch(epoch);
+  }
+  pauseGate(reason: string): Promise<DriverResponse> {
+    return this.inner.pauseGate(reason);
+  }
+  resumeGate(): Promise<DriverResponse> {
+    return this.inner.resumeGate();
+  }
+  clearYield(epoch: number): Promise<DriverResponse> {
+    return this.inner.clearYield(epoch);
+  }
+  emergencyStop(reason: string): Promise<DriverResponse> {
+    return this.inner.emergencyStop(reason);
+  }
+  releaseAll(): Promise<DriverResponse> {
+    return this.inner.releaseAll();
+  }
+  addWatch(spec: WatchSpec): Promise<DriverResponse> {
+    // watch_until operates directly on driver's frame buffer pixels (no scaling needed).
+    return this.inner.addWatch(spec);
+  }
+  cancelWatch(watchId: string): Promise<DriverResponse> {
+    return this.inner.cancelWatch(watchId);
+  }
+}
+
+function sendHud(channel: string, payload: unknown): void {
+  if (hudWindow && !hudWindow.isDestroyed()) {
+    hudWindow.webContents.send(channel, payload);
+  }
+}
+
 function createHudWindow(): BrowserWindow {
   const display = screen.getPrimaryDisplay();
-  const width = 360;
-  const height = 160;
-  const x = Math.round(display.workArea.x + (display.workArea.width - width) / 2);
-  const y = display.workArea.y + 18;
-
   const win = new BrowserWindow({
-    width,
-    height,
-    x,
-    y,
+    x: display.bounds.x,
+    y: display.bounds.y,
+    width: display.bounds.width,
+    height: display.bounds.height,
     frame: false,
     transparent: true,
     resizable: false,
+    movable: false,
     hasShadow: false,
     alwaysOnTop: true,
     skipTaskbar: true,
     focusable: false,
+    enableLargerThanScreen: true,
     webPreferences: {
       preload: join(__dirname, "preload.cjs"),
       contextIsolation: true,
@@ -45,8 +187,7 @@ function createHudWindow(): BrowserWindow {
     },
   });
 
-  // Hide from screen capture where supported (Windows WDA_EXCLUDEFROMCAPTURE;
-  // on macOS we will additionally exclude this CGWindowID inside SCContentFilter).
+  // Hide from capture on Windows (WDA_EXCLUDEFROMCAPTURE); macOS additionally excludes our PIDs in SCContentFilter.
   win.setContentProtection(true);
   win.setAlwaysOnTop(true, "screen-saver");
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
@@ -56,70 +197,233 @@ function createHudWindow(): BrowserWindow {
   return win;
 }
 
-function startDriver(): void {
+function ownProcessIds(): number[] {
+  const ids = new Set<number>([process.pid]);
+  for (const m of app.getAppMetrics()) {
+    if (m.pid > 0) ids.add(m.pid);
+  }
+  return Array.from(ids);
+}
+
+async function bootRuntime(): Promise<void> {
+  const cfg = loadConfig(repoRoot);
+  traceFilePath = initTraceFile();
+  frameReader = new FrameReader({ maxEdge: cfg.maxEdge, jpegQuality: cfg.jpegQuality });
+
   const binaryPath = resolveDriverBinary();
   if (!existsSync(binaryPath)) {
-    hudWindow?.webContents.send("osd:status", {
-      phase: "missing_driver",
+    sendHud("osd:status", {
+      phase: "idle",
+      epoch: 1,
       label: "未找到驱动，请先运行 cargo build --manifest-path driver/Cargo.toml",
     });
     return;
   }
 
+  const args = cfg.realInput ? [`--parent-pid`, String(process.pid)] : ["--stub"];
   driver = new DriverProcess({
     binaryPath,
-    args: ["--stub"], // Safe default until explicit real-input enablement & hook are wired.
+    args,
     onEvent: (event) => {
-      hudWindow?.webContents.send("osd:driver-event", event);
+      if (event.event === "frame_ready") {
+        const shm = typeof event.data.shm_path === "string" ? event.data.shm_path : null;
+        if (shm) frameReader?.setShmPath(shm);
+        const w = Number(event.data.width ?? 0);
+        const h = Number(event.data.height ?? 0);
+        if (w > 0 && h > 0) lastFrameSize = { width: w, height: h };
+      }
+      if (event.event === "user_yield") {
+        // Driver coordinates are in OS input space; convert back to overlay logical points.
+        const d = screen.getPrimaryDisplay();
+        const mult = process.platform === "win32" ? d.scaleFactor : 1;
+        const ox = Number(event.data.x ?? 0) / mult - d.bounds.x;
+        const oy = Number(event.data.y ?? 0) / mult - d.bounds.y;
+        void session?.onDriverEvent({ ...event, data: { ...event.data, x: ox, y: oy } });
+        sendHud("osd:driver-event", event);
+        return;
+      }
+      void session?.onDriverEvent(event);
+      sendHud("osd:driver-event", event);
     },
     onLog: (line) => {
       console.error(`[driver] ${redactSecrets(line)}`);
     },
     onExit: (code) => {
-      hudWindow?.webContents.send("osd:status", {
-        phase: "driver_exited",
+      sendHud("osd:status", {
+        phase: "stopped",
+        epoch: 0,
         label: `驱动已退出 (code=${code ?? "signal"})`,
       });
     },
   });
 
-  void driver.hello().then((resp) => {
-    if (resp.ok) {
-      hudWindow?.webContents.send("osd:status", {
-        phase: "idle",
-        label: "OpenSpaceDive 待命中（Ctrl+Alt+. 急停）",
-        hello: resp.result,
+  const model = cfg.deepseekApiKey
+    ? new OpenAICompatibleVisionProvider({
+        apiKey: cfg.deepseekApiKey,
+        baseUrl: cfg.deepseekBaseUrl,
+        model: cfg.deepseekModel,
+      })
+    : null;
+
+  session = new SessionActor(
+    new ScaledDriverClient(driver),
+    model,
+    async () => {
+      const f = await frameReader?.latest();
+      if (f) lastFrameSize = { width: f.width, height: f.height };
+      return f ?? null;
+    },
+    {
+      onStatus: (status) => sendHud("osd:status", status),
+      onOverlay: (cue) => sendHud("osd:overlay", scaleCue(cue)),
+      onConfirmationRequired: (item) => sendHud("osd:confirm-required", item),
+      onConfirmationResolved: (id, approved, reason) =>
+        sendHud("osd:confirm-resolved", { id, approved, reason }),
+      onSay: (text) => sendHud("osd:say", { text }),
+      onDuckTts: (duck) => sendHud("osd:tts-duck", { duck }),
+      onCancelTts: () => {
+        qwen?.cancelResponse();
+        sendHud("osd:tts-cancel", {});
+      },
+      onHandEvent: (summary) => qwen?.notifyHandEvent(summary),
+      onTrace: (trace) => appendTrace(trace),
+      onError: (message) => sendHud("osd:say", { text: message, error: true }),
+    },
+  );
+
+  if (cfg.dashscopeApiKey) {
+    qwen = new QwenRealtimeClient(
+      {
+        apiKey: cfg.dashscopeApiKey,
+        model: cfg.qwenRealtimeModel,
+        voice: cfg.qwenVoice,
+        createWebSocket: (url, headers) =>
+          new WebSocket(url, { headers }) as unknown as WebSocketLike,
+      },
+      {
+        onStateChange: (state) => sendHud("osd:voice-state", { state }),
+        onSpeechStarted: () => {
+          sendHud("osd:tts-duck", { duck: true });
+          void session?.onSpeechFrame(true);
+        },
+        onSpeechStopped: () => {
+          void session?.onSpeechFrame(false);
+        },
+        onPartialTranscript: (text) => {
+          sendHud("osd:transcript", { text, final: false });
+          void session?.onPartialTranscript(text);
+        },
+        onFinalTranscript: (text) => {
+          sendHud("osd:transcript", { text, final: true });
+          void session?.onFinalTranscript(text);
+        },
+        onAudioDelta: (pcm16Base64) => sendHud("osd:tts-audio", { pcm16Base64 }),
+        onError: (message) => sendHud("osd:say", { text: message, error: true }),
+      },
+    );
+  }
+
+  const hello = await driver.hello();
+  let captureStarted = false;
+  if (hello.ok) {
+    const res = hello.result as {
+      backend?: string;
+      capabilities?: { capture?: boolean; screen_recording_granted?: boolean; accessibility_granted?: boolean };
+    };
+    if (cfg.realInput && res.capabilities?.capture && res.capabilities?.screen_recording_granted) {
+      const cap = await driver.captureStart({
+        fps: cfg.fps,
+        max_edge: cfg.maxEdge,
+        exclude_pids: ownProcessIds(),
       });
+      if (cap.ok) {
+        captureStarted = true;
+        const capRes = cap.result as { shm_path?: string };
+        if (capRes.shm_path) frameReader.setShmPath(capRes.shm_path);
+      }
     }
-  });
+    const modeTag = cfg.realInput ? "实机操控" : "演练桩";
+    const keyHint = cfg.deepseekApiKey ? "" : " · 未配 DEEPSEEK_API_KEY";
+    sendHud("osd:meta", {
+      realInput: cfg.realInput,
+      hasDeepSeek: Boolean(cfg.deepseekApiKey),
+      hasQwen: Boolean(cfg.dashscopeApiKey),
+      captureStarted,
+      backend: res.backend ?? "unknown",
+    });
+    sendHud("osd:status", {
+      phase: "idle",
+      epoch: 1,
+      label: `待命中 · ${modeTag}${keyHint}`,
+    });
+  }
 }
 
 app.whenReady().then(() => {
   hudWindow = createHudWindow();
 
   hudWindow.webContents.once("did-finish-load", () => {
-    startDriver();
+    void bootRuntime();
   });
 
-  // Global emergency stop (Esc is intentionally left untouched for games).
+  // Global emergency stop (Esc is intentionally left untouched for games and apps).
   globalShortcut.register("Control+Alt+.", () => {
-    void driver?.emergencyStop("hotkey");
-    hudWindow?.webContents.send("osd:status", {
-      phase: "stopped",
-      label: "已急停并释放所有按键",
-    });
+    void session?.emergencyStop("hotkey");
   });
 
   ipcMain.on("osd:set-ignore-mouse", (_ev, ignore: boolean) => {
     hudWindow?.setIgnoreMouseEvents(Boolean(ignore), { forward: true });
   });
 
+  ipcMain.on("osd:set-focusable", (_ev, focusable: boolean) => {
+    if (!hudWindow) return;
+    hudWindow.setFocusable(Boolean(focusable));
+    if (focusable) {
+      hudWindow.focus();
+    } else {
+      hudWindow.blur();
+    }
+  });
+
+  ipcMain.handle("osd:submit-goal", async (_ev, goal: string) => {
+    void session?.submitGoal(String(goal ?? ""));
+  });
+
+  ipcMain.handle("osd:resume", async () => {
+    void session?.resumeAfterYield("hud button");
+  });
+
   ipcMain.handle("osd:emergency-stop", async () => {
-    return driver?.emergencyStop("hud_button");
+    await session?.emergencyStop("hud_button");
+  });
+
+  ipcMain.on("osd:confirm-approve", (_ev, id: string) => {
+    session?.approveConfirmation(String(id));
+  });
+
+  ipcMain.on("osd:confirm-reject", (_ev, id: string) => {
+    session?.rejectConfirmation(String(id), "user_rejected");
+  });
+
+  ipcMain.handle("osd:voice-connect", async (_ev, enable: boolean) => {
+    if (!qwen) return { ok: false, reason: "未配置 DASHSCOPE_API_KEY" };
+    if (enable) qwen.connect();
+    else qwen.disconnect();
+    return { ok: true };
+  });
+
+  ipcMain.on("osd:voice-pcm", (_ev, pcm16Base64: string) => {
+    qwen?.sendAudioBase64(pcm16Base64);
+  });
+
+  ipcMain.on("osd:voice-vad", (_ev, active: boolean) => {
+    void session?.onSpeechFrame(Boolean(active));
   });
 });
 
 app.on("before-quit", () => {
   globalShortcut.unregisterAll();
+  qwen?.disconnect();
+  frameReader?.close();
   void driver?.shutdown();
 });
