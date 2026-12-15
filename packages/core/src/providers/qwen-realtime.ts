@@ -47,7 +47,8 @@ const WS_OPEN = 1;
  */
 export class QwenRealtimeClient {
   private ws: WebSocketLike | null = null;
-  private partialBuf = "";
+  private itemTexts = new Map<string, string>();
+  private completedItems = new Set<string>();
   private readonly cfg: Required<
     Pick<
       QwenRealtimeConfig,
@@ -71,7 +72,7 @@ export class QwenRealtimeClient {
       apiKey: config.apiKey,
       model: config.model ?? DEFAULT_MODEL,
       baseUrl: (config.baseUrl ?? DEFAULT_WS_URL).replace(/\?+$/, ""),
-      voice: config.voice ?? "Cherry",
+      voice: config.voice ?? "Serena",
       enableAudioReply: config.enableAudioReply ?? true,
       transcriptionModel: config.transcriptionModel ?? "gummy-realtime-v1",
       turnDetectionType: config.turnDetectionType ?? "semantic_vad_ec",
@@ -113,8 +114,10 @@ export class QwenRealtimeClient {
     });
 
     ws.addEventListener("close", () => {
-      if (this.ws === ws) this.ws = null;
-      this.cb.onStateChange?.("closed");
+      if (this.ws === ws) {
+        this.ws = null;
+        this.cb.onStateChange?.("closed");
+      }
     });
   }
 
@@ -129,7 +132,8 @@ export class QwenRealtimeClient {
       }
       this.cb.onStateChange?.("closed");
     }
-    this.partialBuf = "";
+    this.itemTexts.clear();
+    this.completedItems.clear();
   }
 
   sendAudioBase64(pcm16Base64: string): boolean {
@@ -201,24 +205,33 @@ export class QwenRealtimeClient {
     const kind = String(msg.type ?? "");
     switch (kind) {
       case "input_audio_buffer.speech_started":
-        this.partialBuf = "";
         this.cb.onSpeechStarted?.();
         break;
       case "input_audio_buffer.speech_stopped":
         this.cb.onSpeechStopped?.();
         break;
       case "conversation.item.input_audio_transcription.delta": {
-        const delta = typeof msg.delta === "string" ? msg.delta : "";
-        if (delta) {
-          this.partialBuf += delta;
-          this.cb.onPartialTranscript?.(this.partialBuf);
+        const id = typeof msg.item_id === "string" ? msg.item_id : "input";
+        if (this.completedItems.has(id)) break;
+        let next: string | null = null;
+        if (msg.text !== undefined || msg.stash !== undefined) {
+          // DashScope Qwen Realtime sends committed `text` + unstable `stash` instead of `delta`.
+          next = `${typeof msg.text === "string" ? msg.text : ""}${typeof msg.stash === "string" ? msg.stash : ""}`;
+        } else if (typeof msg.delta === "string" && msg.delta) {
+          next = (this.itemTexts.get(id) ?? "") + msg.delta;
+        }
+        if (next && next !== this.itemTexts.get(id)) {
+          this.itemTexts.set(id, next);
+          this.cb.onPartialTranscript?.(next);
         }
         break;
       }
       case "conversation.item.input_audio_transcription.completed": {
+        const id = typeof msg.item_id === "string" ? msg.item_id : "input";
         const transcript =
-          typeof msg.transcript === "string" ? msg.transcript : this.partialBuf;
-        this.partialBuf = "";
+          typeof msg.transcript === "string" ? msg.transcript : (this.itemTexts.get(id) ?? "");
+        this.completedItems.add(id);
+        this.itemTexts.delete(id);
         if (transcript.trim()) {
           this.cb.onFinalTranscript?.(transcript.trim());
         }
@@ -231,7 +244,8 @@ export class QwenRealtimeClient {
         break;
       }
       case "response.audio_transcript.delta":
-      case "response.text.delta": {
+      case "response.text.delta":
+      case "response.output_text.delta": {
         if (typeof msg.delta === "string" && msg.delta) {
           this.cb.onTextDelta?.(msg.delta);
         }

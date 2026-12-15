@@ -45,10 +45,10 @@ export function loadConfig(repoRoot: string): DesktopConfig {
   return {
     deepseekApiKey: get("DEEPSEEK_API_KEY"),
     deepseekBaseUrl: get("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"),
-    deepseekModel: get("DEEPSEEK_MODEL", "deepseek-v4.1-flash-1214"),
+    deepseekModel: get("DEEPSEEK_MODEL", "deepseek-flash"),
     dashscopeApiKey: get("DASHSCOPE_API_KEY"),
     qwenRealtimeModel: get("QWEN_REALTIME_MODEL", "qwen3.8-omni-flash-realtime"),
-    qwenVoice: get("QWEN_VOICE", "Cherry"),
+    qwenVoice: get("QWEN_VOICE", "Serena"),
     realInput: get("OSD_REAL_INPUT", "0") === "1",
     fps: num("OSD_FPS", 15, 1, 60),
     maxEdge: num("OSD_MAX_EDGE", 1280, 544, 2560),

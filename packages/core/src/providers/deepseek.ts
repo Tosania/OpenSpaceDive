@@ -23,7 +23,7 @@ export interface OpenAICompatibleConfig {
 }
 
 const DEFAULT_BASE_URL = "https://api.deepseek.com/v1";
-const DEFAULT_MODEL = "deepseek-v4.1-flash-1214";
+const DEFAULT_MODEL = "deepseek-flash";
 
 /**
  * Parses a single SSE `data:` line and returns the streamed content delta (if any).

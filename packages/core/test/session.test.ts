@@ -213,10 +213,11 @@ test("QwenRealtimeClient stays audio-only and handles transcripts, cancel, and h
   assert.equal(fake.sent[3]?.type, "conversation.item.create");
 
   fake.receive({ type: "input_audio_buffer.speech_started" });
-  fake.receive({ type: "conversation.item.input_audio_transcription.delta", delta: "改发" });
-  fake.receive({ type: "conversation.item.input_audio_transcription.completed", transcript: "改发给李四" });
+  fake.receive({ type: "conversation.item.input_audio_transcription.delta", item_id: "i1", text: "", stash: "改发" });
+  fake.receive({ type: "conversation.item.input_audio_transcription.delta", item_id: "i1", text: "改发", stash: "给" });
+  fake.receive({ type: "conversation.item.input_audio_transcription.completed", item_id: "i1", transcript: "改发给李四" });
   fake.receive({ type: "response.audio.delta", delta: "BBBB" });
 
-  assert.deepEqual(events, ["speech_start", "partial:改发", "final:改发给李四", "audio:BBBB"]);
+  assert.deepEqual(events, ["speech_start", "partial:改发", "partial:改发给", "final:改发给李四", "audio:BBBB"]);
   client.disconnect();
 });

@@ -33,6 +33,7 @@ export function buildSystemPrompt(): string {
     '  done "short summary"                   # stop the task once verified on screen',
     "",
     "Rules:",
+    "- Every single line MUST start with a valid command verb above. Never emit prose lines like 'Wait for the screen to update...'.",
     "- Never output destructive shell commands (rm -rf, sudo, mkfs, curl|sh, format).",
     "- Use `watch` instead of looping `wait` when waiting for a game event, popup, or color change.",
     "- If the user pointed at the screen (anchor provided) and said 'this/here/that', act on that anchor.",
