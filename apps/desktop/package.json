@@ -9,9 +9,11 @@
     "dev": "npm run build && electron ."
   },
   "dependencies": {
-    "@openspacedive/core": "0.1.0"
+    "@openspacedive/core": "0.1.0",
+    "ws": "^8.18.0"
   },
   "devDependencies": {
+    "@types/ws": "^8.5.13",
     "electron": "^35.0.0"
   }
 }
