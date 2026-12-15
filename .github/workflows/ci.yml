@@ -31,3 +31,6 @@ jobs:
 
       - name: Build and test Rust driver
         run: cargo test --manifest-path driver/Cargo.toml
+
+      - name: Run cross-process E2E contract tests
+        run: npm run test:e2e

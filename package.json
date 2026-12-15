@@ -18,6 +18,7 @@
     "build": "npm run build:core && npm run build:desktop",
     "test:core": "npm --workspace=@openspacedive/core test",
     "test:driver": "cargo test --manifest-path driver/Cargo.toml",
+    "test:e2e": "node scripts/e2e-contract-test.mjs",
     "check": "npm run check:portable && npm run build:core && npm run test:core",
     "dev:desktop": "npm --workspace=@openspacedive/desktop run dev"
   },
