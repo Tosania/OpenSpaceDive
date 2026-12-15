@@ -4,6 +4,14 @@
   "private": true,
   "description": "Cross-platform streaming voice-and-screen desktop collaborator and controller",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/xuhao1/OpenSpaceDive.git"
+  },
+  "homepage": "https://github.com/xuhao1/OpenSpaceDive#readme",
+  "bugs": {
+    "url": "https://github.com/xuhao1/OpenSpaceDive/issues"
+  },
   "workspaces": [
     "packages/*",
     "apps/*"
