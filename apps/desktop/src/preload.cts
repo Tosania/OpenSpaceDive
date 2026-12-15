@@ -10,6 +10,8 @@ contextBridge.exposeInMainWorld("openspacedive", {
   setIgnoreMouse: (ignore: boolean) => ipcRenderer.send("osd:set-ignore-mouse", ignore),
   setFocusable: (focusable: boolean) => ipcRenderer.send("osd:set-focusable", focusable),
   submitGoal: (goal: string) => ipcRenderer.invoke("osd:submit-goal", goal),
+  startAutopilot: (goal?: string) => ipcRenderer.invoke("osd:start-autopilot", goal),
+  stopTask: () => ipcRenderer.invoke("osd:stop-task"),
   resume: () => ipcRenderer.invoke("osd:resume"),
   emergencyStop: () => ipcRenderer.invoke("osd:emergency-stop"),
   approveConfirmation: (id: string) => ipcRenderer.send("osd:confirm-approve", id),

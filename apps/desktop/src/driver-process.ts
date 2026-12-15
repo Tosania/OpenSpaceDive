@@ -102,6 +102,9 @@ export class DriverProcess implements DriverClient {
   releaseAll(): Promise<DriverResponse> {
     return this.request("release_all");
   }
+  renewHold(params: { code?: string; button?: "left" | "right" | "middle"; ttl_ms?: number }): Promise<DriverResponse> {
+    return this.request("renew_hold", params as Record<string, unknown>);
+  }
   addWatch(spec: WatchSpec): Promise<DriverResponse> {
     return this.request("watch_add", spec as unknown as Record<string, unknown>);
   }

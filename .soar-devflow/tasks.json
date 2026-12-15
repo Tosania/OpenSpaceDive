@@ -237,6 +237,23 @@
       "doc_url": "https://aiiwq1ptd3e.feishu.cn/wiki/Eg9FwMK0HihzHpkRGHccBXeFnch",
       "doc_id": "",
       "node_token": "Eg9FwMK0HihzHpkRGHccBXeFnch"
+    },
+    {
+      "id": "OSD-10",
+      "title": "Skydive 风格持续流式控制引擎：关闭默认推理提速、双帧上下文、长按续租与一键自动接管",
+      "category": "核心调度与模型",
+      "priority": "P0·架构前置",
+      "stage": "阶段二·核心能力",
+      "ai_hours": 1.5,
+      "ai_range": "1-2h",
+      "human_hours": 0.5,
+      "accept": "deepseek-flash 默认关闭隐藏推理（实测端到端 ~110–230 ms）；支持双帧运动上下文、keep 与 release all、750 ms 长按自动续租、move_by 平滑分步转视角、无步数上限的持续流式循环与一键「自动 / 暂停」按钮；在云原神实机验证连续转视角/跑图/交互与随时动键鼠让权",
+      "code_doc": "packages/core/src/session.ts, packages/core/src/providers/deepseek.ts, packages/core/src/prompt.ts, packages/core/src/commands.ts, driver/src/main.rs, apps/desktop/src/",
+      "guid": "94bd271a-f6c7-4c91-a5c3-467d2eaace42",
+      "url": "https://applink.feishu.cn/client/todo/detail?guid=94bd271a-f6c7-4c91-a5c3-467d2eaace42&suite_entity_num=t100012",
+      "doc_url": "https://aiiwq1ptd3e.feishu.cn/wiki/E8f3wHZdAieMnxkL3OJczciOnWb",
+      "doc_id": "",
+      "node_token": "E8f3wHZdAieMnxkL3OJczciOnWb"
     }
   ],
   "grid_view_id": "vewUVjjmQc"

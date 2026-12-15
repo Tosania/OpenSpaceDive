@@ -151,6 +151,9 @@ class ScaledDriverClient implements DriverClient {
   releaseAll(): Promise<DriverResponse> {
     return this.inner.releaseAll();
   }
+  renewHold(params: { code?: string; button?: "left" | "right" | "middle"; ttl_ms?: number }): Promise<DriverResponse> {
+    return this.inner.renewHold ? this.inner.renewHold(params) : Promise.resolve({ type: "response", id: 0, ok: true, result: { renewed: false } });
+  }
   addWatch(spec: WatchSpec): Promise<DriverResponse> {
     // watch_until operates directly on driver's frame buffer pixels (no scaling needed).
     return this.inner.addWatch(spec);
@@ -267,11 +270,13 @@ async function bootRuntime(): Promise<void> {
         apiKey: cfg.deepseekApiKey,
         baseUrl: cfg.deepseekBaseUrl,
         model: cfg.deepseekModel,
+        disableThinking: cfg.disableThinking,
       })
     : null;
 
   const environmentHint = detectEnvironmentHint();
-  let lastLoggedStatus = "";
+  let lastLoggedPhase = "";
+  let lastLoggedAt = 0;
   session = new SessionActor(
     new ScaledDriverClient(driver),
     model,
@@ -283,10 +288,11 @@ async function bootRuntime(): Promise<void> {
     {
       onStatus: (status) => {
         sendHud("osd:status", status);
-        const key = `${status.epoch}|${status.phase}|${status.label}`;
-        if (key !== lastLoggedStatus) {
-          lastLoggedStatus = key;
-          appendTrace({ kind: "status", ...status, tsMs: Date.now() });
+        const now = Date.now();
+        if (status.phase !== lastLoggedPhase || now - lastLoggedAt >= 1000) {
+          lastLoggedPhase = status.phase;
+          lastLoggedAt = now;
+          appendTrace({ kind: "status", ...status, tsMs: now });
         }
       },
       onOverlay: (cue) => sendHud("osd:overlay", scaleCue(cue)),
@@ -310,7 +316,6 @@ async function bootRuntime(): Promise<void> {
       },
     },
     {
-      maxTurnsPerGoal: Math.max(1, Math.min(60, Number(process.env.OSD_MAX_TURNS) || 24)),
       environmentHint,
       openApp: async (name) => {
         const res = await openAppViaOs(name);
@@ -397,6 +402,10 @@ async function bootRuntime(): Promise<void> {
       realInput: cfg.realInput,
       captureStarted,
       backend: res.backend ?? "unknown",
+      model: cfg.deepseekModel,
+      disableThinking: cfg.disableThinking,
+      maxEdge: cfg.maxEdge,
+      jpegQuality: cfg.jpegQuality,
       hasDeepSeek: Boolean(cfg.deepseekApiKey),
       hasQwen: Boolean(cfg.dashscopeApiKey),
       perms,
@@ -411,12 +420,19 @@ async function bootRuntime(): Promise<void> {
     });
 
     const initialGoal = (process.env.OSD_INITIAL_GOAL ?? "").trim();
+    const initialContinuous = process.env.OSD_CONTINUOUS === "1";
     delete process.env.OSD_INITIAL_GOAL;
-    if (initialGoal && session) {
+    delete process.env.OSD_CONTINUOUS;
+    if ((initialGoal || initialContinuous) && session) {
       // Allow the first captured frame to settle into the shared frame slot before submitting.
       setTimeout(() => {
-        appendTrace({ kind: "goal", source: "env", text: initialGoal, tsMs: Date.now() });
-        void session?.submitGoal(initialGoal);
+        if (initialContinuous) {
+          appendTrace({ kind: "goal", source: "env_autopilot", text: initialGoal || "(default autopilot)", tsMs: Date.now() });
+          void session?.startAutopilot(initialGoal || undefined);
+        } else {
+          appendTrace({ kind: "goal", source: "env", text: initialGoal, tsMs: Date.now() });
+          void session?.submitGoal(initialGoal);
+        }
       }, 400);
     }
   }
@@ -511,6 +527,17 @@ app.whenReady().then(() => {
     const text = String(goal ?? "");
     appendTrace({ kind: "goal", source: "text", text, tsMs: Date.now() });
     void session?.submitGoal(text);
+  });
+
+  ipcMain.handle("osd:start-autopilot", async (_ev, goal?: string) => {
+    const text = typeof goal === "string" ? goal.trim() : "";
+    appendTrace({ kind: "goal", source: "autopilot_button", text: text || "(default)", tsMs: Date.now() });
+    void session?.startAutopilot(text || undefined);
+  });
+
+  ipcMain.handle("osd:stop-task", async () => {
+    appendTrace({ kind: "goal", source: "stop_button", text: "", tsMs: Date.now() });
+    await session?.stopTask();
   });
 
   ipcMain.handle("osd:resume", async () => {

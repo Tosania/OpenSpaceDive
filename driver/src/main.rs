@@ -376,7 +376,34 @@ fn execute_action(shared: &Shared, epoch: u64, action: DriverAction) -> Result<V
     let now = Instant::now();
     match action {
         DriverAction::MoveTo { x, y } => shared.backend.move_to(x, y)?,
-        DriverAction::MoveBy { dx, dy } => shared.backend.move_by(dx, dy)?,
+        DriverAction::MoveBy { dx, dy } => {
+            let dist = dx.hypot(dy);
+            if shared.is_stub || dist <= 28.0 {
+                shared.backend.move_by(dx, dy)?;
+            } else {
+                // Subdivide large relative camera turns so Pointer Lock games (e.g. cloud Genshin)
+                // rotate smoothly instead of dropping or clamping a single giant delta.
+                let steps = ((dist / 28.0).ceil() as u32).clamp(2, 10);
+                let sx = dx / steps as f64;
+                let sy = dy / steps as f64;
+                let mut acc_x = 0.0;
+                let mut acc_y = 0.0;
+                for i in 0..steps {
+                    if i > 0 {
+                        thread::sleep(Duration::from_millis(6));
+                        check_gate_and_foreground(shared, epoch)?;
+                    }
+                    let (step_x, step_y) = if i + 1 == steps {
+                        (dx - acc_x, dy - acc_y)
+                    } else {
+                        acc_x += sx;
+                        acc_y += sy;
+                        (sx, sy)
+                    };
+                    shared.backend.move_by(step_x, step_y)?;
+                }
+            }
+        }
         DriverAction::Click {
             x,
             y,

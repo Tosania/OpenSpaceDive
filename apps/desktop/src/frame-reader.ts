@@ -84,11 +84,14 @@ export class FrameReader {
           height: hdr.height,
         });
         const jpeg = img.toJPEG(this.options.jpegQuality);
+        const thumbW = Math.min(400, hdr.width);
+        const thumb = img.resize({ width: thumbW, quality: "good" }).toJPEG(48);
         return {
           seq: Number(hdr.seq),
           width: hdr.width,
           height: hdr.height,
           jpegBase64: jpeg.toString("base64"),
+          thumbBase64: thumb.toString("base64"),
           tsMs: Date.now(),
         };
       }

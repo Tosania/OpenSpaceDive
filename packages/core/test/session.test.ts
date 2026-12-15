@@ -408,3 +408,84 @@ test("SessionActor retries when model emits prose instead of a command, and rese
   const w = parseCommandLine("watch diff 0 0 100 100 15 30 5000");
   assert.ok(w && w.ok && w.command.kind === "watch" && w.command.predicate.consecutive_frames === 10);
 });
+
+test("OpenAICompatibleVisionProvider disables thinking for deepseek and sends previous frame when supplied", async () => {
+  let capturedBody: Record<string, unknown> = {};
+  const encoder = new TextEncoder();
+  const provider = new OpenAICompatibleVisionProvider({
+    apiKey: "sk-test1234567890",
+    model: "deepseek-flash",
+    fetchFn: async (_url, init) => {
+      capturedBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      return new Response(
+        encoder.encode('data: {"choices":[{"delta":{"content":"keep\\n"}}]}\n\ndata: [DONE]\n\n'),
+        { status: 200 },
+      );
+    },
+  });
+  let out = "";
+  for await (const d of provider.streamTurn(
+    { systemPrompt: "sys", userText: "usr", jpegBase64: "CURR", previousJpegBase64: "PREV" },
+    new AbortController().signal,
+  )) {
+    out += d;
+  }
+  assert.equal(out.trim(), "keep");
+  assert.deepEqual(capturedBody.thinking, { type: "disabled" });
+  const msgs = capturedBody.messages as Array<{ content: unknown[] }>;
+  assert.equal(msgs[1]?.content.length, 3);
+});
+
+test("SessionActor tracks held keys across keep ticks, passes 2nd frame, and releases on release all / stopTask", async () => {
+  assert.deepEqual(parseCommandLine("keep"), { ok: true, command: { kind: "keep", raw: "keep" } });
+  assert.deepEqual(parseCommandLine("release all"), {
+    ok: true,
+    command: { kind: "release_all", raw: "release all" },
+  });
+
+  const driver = new RecordingDriver();
+  const seenPrompts: string[] = [];
+  const seenPrev: Array<string | undefined> = [];
+  let turn = 0;
+  let session!: SessionActor;
+
+  const model: VisionModelProvider = {
+    name: "fake-stream-game",
+    async *streamTurn(input) {
+      turn++;
+      seenPrompts.push(input.userText);
+      seenPrev.push(input.previousJpegBase64);
+      if (turn === 1) yield "hold w\n";
+      else if (turn === 2) yield "keep\n";
+      else if (turn === 3) yield "release all\n";
+      else {
+        await session.stopTask();
+      }
+    },
+  };
+
+  session = new SessionActor(
+    driver,
+    model,
+    async () => ({
+      seq: (turn + 1) * 2,
+      width: 960,
+      height: 620,
+      jpegBase64: `FRAME_${turn + 1}`,
+      thumbBase64: `THUMB_${turn + 1}`,
+      tsMs: Date.now(),
+    }),
+    {},
+    { sleepMs: async () => {}, holdRenewIntervalMs: 0 },
+  );
+
+  await session.startAutopilot("往左走");
+  assert.equal(turn, 4);
+  assert.ok(seenPrompts[0]?.includes("Continuous: on"));
+  assert.ok(seenPrompts[1]?.includes("Held: KeyW"), `expected Held: KeyW in ${seenPrompts[1]}`);
+  assert.equal(seenPrev[0], undefined);
+  assert.equal(seenPrev[1], "THUMB_1");
+  assert.ok(seenPrompts[3]?.includes("Held: none"));
+  assert.deepEqual(session.held, []);
+  assert.equal(session.interruption.snapshot().phase, "idle");
+});

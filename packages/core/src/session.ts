@@ -2,7 +2,7 @@ import { StreamCommandParser, type ParsedCommand } from "./commands.js";
 import { GuardedDispatcher, type DriverClient } from "./driver-client.js";
 import { buildSystemPrompt, formatTurnUserText } from "./prompt.js";
 import type { VisionModelProvider } from "./providers/deepseek.js";
-import type { DriverEvent, Point, Rect } from "./protocol.js";
+import type { DriverAction, DriverEvent, MouseButton, Point, Rect } from "./protocol.js";
 import {
   ConfirmationGate,
   FrameHistory,
@@ -19,8 +19,13 @@ export interface EncodedFrame {
   width: number;
   height: number;
   jpegBase64: string;
+  /** Optional smaller thumbnail cached for the next tick's 2-frame motion context. */
+  thumbBase64?: string;
   tsMs: number;
 }
+
+export const DEFAULT_AUTOPILOT_GOAL =
+  "观察当前屏幕并持续自主推进当前任务或游戏（如正在玩游戏就自动转视角、跑图、对话、交互、过任务、战斗；如需登录、验证码或付费请停下提示）";
 
 export type FrameProvider = () => Promise<EncodedFrame | null>;
 
@@ -60,8 +65,10 @@ export interface SystemActionResult {
 }
 
 export interface SessionOptions {
-  maxTurnsPerGoal?: number;
   settleDelayMs?: number;
+  minTickMs?: number;
+  holdRenewIntervalMs?: number;
+  maxActionsPerTick?: number;
   confirmationTtlMs?: number;
   softPauseWaitMs?: number;
   environmentHint?: string;
@@ -92,8 +99,10 @@ export class SessionActor {
   readonly frames = new FrameHistory();
   readonly confirmations = new ConfirmationGate();
   private readonly dispatcher: GuardedDispatcher;
-  private readonly maxTurns: number;
   private readonly settleDelayMs: number;
+  private readonly minTickMs: number;
+  private readonly holdRenewIntervalMs: number;
+  private readonly maxActionsPerTick: number;
   private readonly confirmationTtlMs: number;
   private readonly softPauseWaitMs: number;
   private readonly environmentHint: string | undefined;
@@ -101,9 +110,19 @@ export class SessionActor {
   private readonly openUrlFn: ((url: string) => Promise<SystemActionResult>) | undefined;
   private readonly nowMs: () => number;
   private readonly sleepMs: (ms: number) => Promise<void>;
+  private readonly customSleep: boolean;
 
   private currentGoal = "";
+  private continuous = false;
   private history: string[] = [];
+  private heldKeys = new Set<string>();
+  private heldButtons = new Set<MouseButton>();
+  private renewTimer: ReturnType<typeof setInterval> | null = null;
+  private lastBrainHealthyMs = 0;
+  private tickTimestamps: number[] = [];
+  private prevFrameSeq: number | null = null;
+  private prevThumbBase64: string | undefined;
+  private frameWake: (() => void) | null = null;
   private userAnchor: PointerAnchor | null = null;
   private activeAbort: AbortController | null = null;
   private lastDuck = false;
@@ -126,14 +145,17 @@ export class SessionActor {
       this.frames,
       this.confirmations,
     );
-    this.maxTurns = options.maxTurnsPerGoal ?? 24;
-    this.settleDelayMs = options.settleDelayMs ?? 120;
+    this.settleDelayMs = options.settleDelayMs ?? 20;
+    this.minTickMs = options.minTickMs ?? (options.sleepMs ? 0 : 120);
+    this.holdRenewIntervalMs = options.holdRenewIntervalMs ?? 750;
+    this.maxActionsPerTick = options.maxActionsPerTick ?? 4;
     this.confirmationTtlMs = options.confirmationTtlMs ?? 30000;
     this.softPauseWaitMs = options.softPauseWaitMs ?? 3000;
     this.environmentHint = options.environmentHint;
     this.openAppFn = options.openApp;
     this.openUrlFn = options.openUrl;
     this.nowMs = options.nowMs ?? (() => Date.now());
+    this.customSleep = Boolean(options.sleepMs);
     this.sleepMs = options.sleepMs ?? defaultSleep;
   }
 
@@ -162,7 +184,107 @@ export class SessionActor {
     }
   }
 
+  get held(): string[] {
+    return [
+      ...Array.from(this.heldKeys),
+      ...Array.from(this.heldButtons).map((b) => `mouse:${b}`),
+    ];
+  }
+
+  private clearHeld(): void {
+    this.heldKeys.clear();
+    this.heldButtons.clear();
+  }
+
+  private trackExecutedAction(action: DriverAction): void {
+    if (action.kind === "key_down") this.heldKeys.add(action.code);
+    else if (action.kind === "key_up") this.heldKeys.delete(action.code);
+    else if (action.kind === "mouse_down") this.heldButtons.add(action.button);
+    else if (action.kind === "mouse_up") this.heldButtons.delete(action.button);
+  }
+
+  private startHoldRenewer(epoch: number): void {
+    this.stopHoldRenewer();
+    if (!this.driver.renewHold || this.holdRenewIntervalMs <= 0) return;
+    this.renewTimer = setInterval(() => {
+      const snap = this.interruption.snapshot();
+      if (snap.epoch !== epoch || snap.phase !== "active") {
+        this.stopHoldRenewer();
+        return;
+      }
+      if (this.heldKeys.size === 0 && this.heldButtons.size === 0) return;
+      if (this.nowMs() - this.lastBrainHealthyMs > 3500) {
+        // Stop renewing if the brain stalled so the driver's 2 s TTL releases keys safely.
+        return;
+      }
+      for (const code of this.heldKeys) {
+        void this.driver.renewHold?.({ code, ttl_ms: 2000 });
+      }
+      for (const button of this.heldButtons) {
+        void this.driver.renewHold?.({ button, ttl_ms: 2000 });
+      }
+    }, this.holdRenewIntervalMs);
+  }
+
+  private stopHoldRenewer(): void {
+    if (this.renewTimer !== null) {
+      clearInterval(this.renewTimer);
+      this.renewTimer = null;
+    }
+  }
+
+  private wakeFrameWaiter(): void {
+    if (this.frameWake) {
+      const fn = this.frameWake;
+      this.frameWake = null;
+      fn();
+    }
+  }
+
+  private async waitForFrameOrTimeout(ms: number): Promise<void> {
+    if (ms <= 0) return;
+    if (this.customSleep) {
+      await this.sleepMs(ms);
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        if (this.frameWake === done) this.frameWake = null;
+        resolve();
+      }, ms);
+      const done = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      this.frameWake = done;
+    });
+  }
+
+  private formatLiveLabel(fallback: string): string {
+    const parts: string[] = [this.continuous ? "自动中" : fallback];
+    if (this.tickTimestamps.length >= 2) {
+      const span = this.tickTimestamps[this.tickTimestamps.length - 1]! - this.tickTimestamps[0]!;
+      if (span > 0) {
+        const hz = ((this.tickTimestamps.length - 1) * 1000) / span;
+        parts.push(`${hz.toFixed(1)} Hz`);
+      }
+    }
+    if (this.heldKeys.size > 0 || this.heldButtons.size > 0) {
+      const pretty = this.held.map((h) => h.replace(/^Key/, "").replace(/^Digit/, ""));
+      parts.push(`按住 ${pretty.join("+")}`);
+    }
+    return parts.join(" · ");
+  }
+
+  private async releaseHeldNow(): Promise<void> {
+    if (this.heldKeys.size === 0 && this.heldButtons.size === 0) return;
+    this.clearHeld();
+    await this.driver.releaseAll();
+  }
+
   private abortInFlight(): void {
+    this.stopHoldRenewer();
+    this.wakeFrameWaiter();
     if (this.activeAbort) {
       this.activeAbort.abort();
       this.activeAbort = null;
@@ -185,7 +307,11 @@ export class SessionActor {
     this.confirmWaiters.clear();
   }
 
-  async submitGoal(goal: string, note?: string): Promise<void> {
+  async submitGoal(
+    goal: string,
+    note?: string,
+    opts?: { continuous?: boolean },
+  ): Promise<void> {
     const trimmed = goal.trim();
     if (!trimmed) return;
     if (!this.model) {
@@ -196,35 +322,68 @@ export class SessionActor {
 
     this.abortInFlight();
     this.rejectAllConfirmations("new_goal");
+    await this.releaseHeldNow();
     this.currentGoal = trimmed;
+    if (opts?.continuous !== undefined) {
+      this.continuous = opts.continuous;
+    }
     this.history = [];
+    this.tickTimestamps = [];
+    this.prevFrameSeq = null;
+    this.prevThumbBase64 = undefined;
     this.consecutiveWatchExpiries = 0;
     const epoch = this.interruption.startTask();
+    this.lastBrainHealthyMs = this.nowMs();
     this.confirmations.invalidateBeforeEpoch(epoch);
     this.listener.onOverlay?.({ kind: "clear" });
     await this.driver.clearYield(epoch);
-    this.emitStatus("thinking", `正在处理：${trimmed.slice(0, 20)}`);
+    this.emitStatus("thinking", this.continuous ? "自动中 · 正在观察画面…" : `正在处理：${trimmed.slice(0, 20)}`);
     await this.runLoop(epoch, note);
+  }
+
+  async startAutopilot(goal?: string): Promise<void> {
+    const target = (goal && goal.trim()) || this.currentGoal || DEFAULT_AUTOPILOT_GOAL;
+    await this.submitGoal(target, "continuous autopilot started", { continuous: true });
+  }
+
+  async stopTask(label = "已暂停 · 待命中"): Promise<void> {
+    this.continuous = false;
+    this.abortInFlight();
+    const epoch = this.interruption.cancelTask();
+    this.confirmations.invalidateBeforeEpoch(epoch);
+    this.rejectAllConfirmations("user_stopped");
+    this.listener.onCancelTts?.();
+    this.listener.onOverlay?.({ kind: "clear" });
+    this.clearHeld();
+    await this.driver.releaseAll();
+    await this.driver.setEpoch(epoch);
+    this.emitStatus("idle", label);
   }
 
   async resumeAfterYield(note = "user resumed"): Promise<void> {
     if (!this.currentGoal || !this.model) {
       const epoch = this.interruption.clearYieldAndResume();
       await this.driver.clearYield(epoch);
+      this.interruption.finishTask();
       this.emitStatus("idle", "已就绪，等待指令");
       return;
     }
     this.abortInFlight();
     this.rejectAllConfirmations("resumed");
+    this.clearHeld();
+    this.tickTimestamps = [];
     const epoch = this.interruption.clearYieldAndResume();
+    this.lastBrainHealthyMs = this.nowMs();
     await this.driver.clearYield(epoch);
     this.listener.onOverlay?.({ kind: "clear" });
-    this.emitStatus("thinking", "已重新观察画面，继续执行…");
+    this.emitStatus("thinking", this.continuous ? "自动中 · 已重新观察画面…" : "已重新观察画面，继续执行…");
     await this.runLoop(epoch, note);
   }
 
   async emergencyStop(reason = "user"): Promise<void> {
+    this.continuous = false;
     this.abortInFlight();
+    this.clearHeld();
     const epoch = this.interruption.onEmergencyStop();
     this.confirmations.invalidateBeforeEpoch(epoch);
     this.rejectAllConfirmations("emergency_stop");
@@ -275,7 +434,9 @@ export class SessionActor {
       await this.driver.resumeGate();
       this.emitStatus("active", "继续执行");
     } else if (effect.type === "cancel_task") {
+      this.continuous = false;
       this.abortInFlight();
+      this.clearHeld();
       this.confirmations.invalidateBeforeEpoch(effect.newEpoch);
       this.rejectAllConfirmations("stop_word");
       this.listener.onCancelTts?.();
@@ -294,7 +455,9 @@ export class SessionActor {
       await this.driver.resumeGate();
       this.emitStatus("active", "继续执行");
     } else if (effect.type === "cancel_task") {
+      this.continuous = false;
       this.abortInFlight();
+      this.clearHeld();
       this.confirmations.invalidateBeforeEpoch(effect.newEpoch);
       this.rejectAllConfirmations("stop_word");
       this.listener.onCancelTts?.();
@@ -310,7 +473,7 @@ export class SessionActor {
         await this.resumeAfterYield("voice resume");
         return;
       }
-      await this.submitGoal(effect.transcript, "revised by user voice");
+      await this.submitGoal(effect.transcript, "revised by user voice", { continuous: this.continuous });
     }
   }
 
@@ -324,12 +487,26 @@ export class SessionActor {
           tsMs: this.nowMs(),
           changedRect: cr ?? null,
         });
+        if (!cr || (cr.w > 0 && cr.h > 0)) {
+          this.wakeFrameWaiter();
+        }
+        break;
+      }
+      case "hold_expired": {
+        const item = String(ev.data.item ?? "");
+        if (item.startsWith("key:")) this.heldKeys.delete(item.slice(4));
+        else if (item.startsWith("mouse:")) this.heldButtons.delete(item.slice(6) as MouseButton);
+        break;
+      }
+      case "released_all": {
+        this.clearHeld();
         break;
       }
       case "user_yield": {
         const x = Number(ev.data.x ?? 0);
         const y = Number(ev.data.y ?? 0);
         this.userAnchor = { x, y, tsMs: this.nowMs() };
+        this.clearHeld();
         const phase = this.interruption.snapshot().phase;
         if (phase === "idle" || phase === "stopped") {
           break;
@@ -344,7 +521,9 @@ export class SessionActor {
         break;
       }
       case "emergency_stop": {
+        this.continuous = false;
         this.abortInFlight();
+        this.clearHeld();
         const epoch = this.interruption.onEmergencyStop();
         this.confirmations.invalidateBeforeEpoch(epoch);
         this.rejectAllConfirmations("emergency_stop");
@@ -431,161 +610,225 @@ export class SessionActor {
   private async runLoop(epoch: number, initialNote?: string): Promise<void> {
     let note = initialNote;
     let consecutiveStale = 0;
-    let consecutiveWaits = 0;
     let consecutiveParseErrors = 0;
-    for (let turn = 0; turn < this.maxTurns; turn++) {
-      if (!(await this.waitWhileSoftPaused(epoch))) return;
-      if (!this.model) return;
+    let staticTicks = 0;
+    this.startHoldRenewer(epoch);
 
-      const tracker = new TimingTracker();
-      tracker.mark("frame_start", this.nowMs());
-      const frame = await this.frameProvider();
-      tracker.mark("frame_ready", this.nowMs());
-      if (this.interruption.snapshot().epoch !== epoch) return;
-      if (!frame) {
-        this.interruption.finishTask();
-        this.listener.onError?.("无法获取屏幕画面（请检查屏幕录制权限）");
-        this.emitStatus("idle", "无法获取屏幕画面");
-        return;
-      }
+    try {
+      for (let turn = 0; ; turn++) {
+        if (!(await this.waitWhileSoftPaused(epoch))) return;
+        if (!this.model) return;
 
-      const useAnchor = DEICTIC_RE.test(this.currentGoal) ? this.userAnchor : null;
-      const userText = formatTurnUserText({
-        goal: this.currentGoal,
-        ctx: {
-          width: frame.width,
-          height: frame.height,
-          ...(this.environmentHint ? { environmentHint: this.environmentHint } : {}),
-        },
-        history: this.history,
-        anchor: useAnchor,
-        note,
-      });
-      note = undefined;
-
-      const ac = new AbortController();
-      this.activeAbort = ac;
-      const parser = new StreamCommandParser();
-      let sawDone = false;
-      let sawWatch = false;
-      let sawAction = false;
-      let sawWait = false;
-      let sawParseError: string | null = null;
-      let shouldReobserve = false;
-      let firstToken = false;
-
-      this.emitStatus("thinking", "正在看图思考…");
-      tracker.mark("req_sent", this.nowMs());
-
-      try {
-        streamLoop: for await (const chunk of this.model.streamTurn(
-          { systemPrompt: buildSystemPrompt(), userText, jpegBase64: frame.jpegBase64 },
-          ac.signal,
-        )) {
-          if (this.interruption.snapshot().epoch !== epoch) return;
-          if (!firstToken) {
-            firstToken = true;
-            tracker.mark("req_ack", this.nowMs());
-          }
-          for (const res of parser.push(chunk)) {
-            if (!res.ok) {
-              sawParseError = res.raw;
-              this.recordTrace(epoch, res.raw, "blocked", `parse_error: ${res.reason}`, tracker);
-              continue;
-            }
-            const flow = await this.executeParsed(res.command, epoch, frame.seq, tracker);
-            if (flow === "abort") return;
-            if (flow === "reobserve") {
-              shouldReobserve = true;
-              ac.abort();
-              break streamLoop;
-            }
-            if (flow === "done") sawDone = true;
-            if (flow === "watch") sawWatch = true;
-            if (flow === "action") sawAction = true;
-            if (flow === "wait") sawWait = true;
-          }
+        const tickStart = this.nowMs();
+        const tracker = new TimingTracker();
+        tracker.mark("frame_start", tickStart);
+        const frame = await this.frameProvider();
+        tracker.mark("frame_ready", this.nowMs());
+        if (this.interruption.snapshot().epoch !== epoch) return;
+        if (!frame) {
+          this.interruption.finishTask();
+          this.continuous = false;
+          await this.releaseHeldNow();
+          this.listener.onError?.("无法获取屏幕画面（请检查屏幕录制权限）");
+          this.emitStatus("idle", "无法获取屏幕画面");
+          return;
         }
-        if (!shouldReobserve) {
-          for (const res of parser.flush()) {
-            if (!res.ok) {
-              sawParseError = res.raw;
-              this.recordTrace(epoch, res.raw, "blocked", `parse_error: ${res.reason}`, tracker);
-              continue;
-            }
-            const flow = await this.executeParsed(res.command, epoch, frame.seq, tracker);
-            if (flow === "abort") return;
-            if (flow === "reobserve") {
-              shouldReobserve = true;
-              break;
-            }
-            if (flow === "done") sawDone = true;
-            if (flow === "watch") sawWatch = true;
-            if (flow === "action") sawAction = true;
-            if (flow === "wait") sawWait = true;
-          }
+
+        const frameChanged = this.prevFrameSeq === null || this.prevFrameSeq !== frame.seq;
+        const previousJpegBase64 = frameChanged ? this.prevThumbBase64 : undefined;
+        const useAnchor = DEICTIC_RE.test(this.currentGoal) ? this.userAnchor : null;
+        const userText = formatTurnUserText({
+          goal: this.currentGoal,
+          ctx: {
+            width: frame.width,
+            height: frame.height,
+            ...(this.environmentHint ? { environmentHint: this.environmentHint } : {}),
+          },
+          history: this.history,
+          held: this.held,
+          continuous: this.continuous,
+          hasPreviousFrame: Boolean(previousJpegBase64),
+          anchor: useAnchor,
+          note,
+        });
+        note = undefined;
+
+        const ac = new AbortController();
+        this.activeAbort = ac;
+        const parser = new StreamCommandParser();
+        let sawDone = false;
+        let sawWatch = false;
+        let sawAction = false;
+        let sawWait = false;
+        let sawKeep = false;
+        let actionsThisTick = 0;
+        let cappedTick = false;
+        let sawParseError: string | null = null;
+        let shouldReobserve = false;
+        let firstToken = false;
+
+        if (turn === 0 || this.tickTimestamps.length < 2) {
+          this.emitStatus("thinking", this.formatLiveLabel("正在看图思考…"));
         }
-      } catch (err) {
+        tracker.mark("req_sent", this.nowMs());
+
+        try {
+          streamLoop: for await (const chunk of this.model.streamTurn(
+            {
+              systemPrompt: buildSystemPrompt(),
+              userText,
+              jpegBase64: frame.jpegBase64,
+              ...(previousJpegBase64 ? { previousJpegBase64 } : {}),
+            },
+            ac.signal,
+          )) {
+            if (this.interruption.snapshot().epoch !== epoch) return;
+            if (!firstToken) {
+              firstToken = true;
+              this.lastBrainHealthyMs = this.nowMs();
+              tracker.mark("req_ack", this.lastBrainHealthyMs);
+            }
+            for (const res of parser.push(chunk)) {
+              if (!res.ok) {
+                sawParseError = res.raw;
+                this.recordTrace(epoch, res.raw, "blocked", `parse_error: ${res.reason}`, tracker);
+                continue;
+              }
+              const flow = await this.executeParsed(res.command, epoch, frame.seq, tracker);
+              if (flow === "abort") return;
+              if (flow === "reobserve") {
+                shouldReobserve = true;
+                ac.abort();
+                break streamLoop;
+              }
+              if (flow === "done") sawDone = true;
+              if (flow === "watch") sawWatch = true;
+              if (flow === "wait") sawWait = true;
+              if (flow === "keep") sawKeep = true;
+              if (flow === "action") {
+                sawAction = true;
+                actionsThisTick += 1;
+                if (actionsThisTick >= this.maxActionsPerTick) {
+                  cappedTick = true;
+                  ac.abort();
+                  break streamLoop;
+                }
+              }
+            }
+          }
+          if (!shouldReobserve && !cappedTick) {
+            for (const res of parser.flush()) {
+              if (!res.ok) {
+                sawParseError = res.raw;
+                this.recordTrace(epoch, res.raw, "blocked", `parse_error: ${res.reason}`, tracker);
+                continue;
+              }
+              const flow = await this.executeParsed(res.command, epoch, frame.seq, tracker);
+              if (flow === "abort") return;
+              if (flow === "reobserve") {
+                shouldReobserve = true;
+                break;
+              }
+              if (flow === "done") sawDone = true;
+              if (flow === "watch") sawWatch = true;
+              if (flow === "wait") sawWait = true;
+              if (flow === "keep") sawKeep = true;
+              if (flow === "action") {
+                sawAction = true;
+                actionsThisTick += 1;
+                if (actionsThisTick >= this.maxActionsPerTick) break;
+              }
+            }
+          }
+        } catch (err) {
+          if (shouldReobserve || cappedTick) {
+            // Intentionally aborted remaining lines to sample a fresh live frame.
+          } else if (ac.signal.aborted || this.interruption.snapshot().epoch !== epoch) {
+            return;
+          } else {
+            const msg = redactSecrets(err instanceof Error ? err.message : String(err));
+            this.interruption.finishTask();
+            this.continuous = false;
+            await this.releaseHeldNow();
+            this.listener.onError?.(msg);
+            this.emitStatus("idle", `模型调用失败: ${msg.slice(0, 32)}`);
+            return;
+          }
+        } finally {
+          if (this.activeAbort === ac) this.activeAbort = null;
+        }
+
+        const tickEnd = this.nowMs();
+        this.lastBrainHealthyMs = tickEnd;
+        this.prevFrameSeq = frame.seq;
+        if (frame.thumbBase64) this.prevThumbBase64 = frame.thumbBase64;
+        if (firstToken) {
+          this.tickTimestamps.push(tickEnd);
+          if (this.tickTimestamps.length > 6) this.tickTimestamps.shift();
+        }
+
         if (shouldReobserve) {
-          // Intentionally aborted current turn to inspect a fresh frame after a stale coordinate.
-        } else if (ac.signal.aborted || this.interruption.snapshot().epoch !== epoch) {
-          return;
+          consecutiveStale += 1;
+          if (consecutiveStale > 4) {
+            this.interruption.finishTask();
+            this.continuous = false;
+            await this.releaseHeldNow();
+            this.emitStatus("idle", "画面持续变化，已暂停等待确认");
+            return;
+          }
+          note = "Previous target region changed before clicking; re-observe the fresh frame.";
+          continue;
+        }
+        consecutiveStale = 0;
+
+        if (sawDone || sawWatch) return;
+
+        if (sawAction) {
+          consecutiveParseErrors = 0;
+          staticTicks = 0;
+          this.consecutiveWatchExpiries = 0;
+          this.emitStatus("active", this.formatLiveLabel("执行中"));
+        } else if (sawKeep) {
+          consecutiveParseErrors = 0;
+          this.emitStatus("active", this.formatLiveLabel("执行中"));
+          if (!frameChanged && this.heldKeys.size === 0 && this.heldButtons.size === 0) {
+            staticTicks += 1;
+            const backoff = Math.min(1200, 350 + staticTicks * 200);
+            await this.waitForFrameOrTimeout(backoff);
+            continue;
+          }
+          staticTicks = 0;
+        } else if (sawWait) {
+          consecutiveParseErrors = 0;
+          continue;
+        } else if (sawParseError !== null && (this.continuous || consecutiveParseErrors < 3)) {
+          consecutiveParseErrors += 1;
+          note = `Your last output was not a valid command ("${sawParseError.slice(0, 60)}"). Reply ONLY with 1-3 raw commands such as keep, wait 1500, hold w, click X Y, or done "summary".`;
+          await this.sleepMs(Math.min(1500, 250 * consecutiveParseErrors));
+          continue;
+        } else if (this.continuous && !firstToken) {
+          await this.sleepMs(350);
+          continue;
         } else {
-          const msg = redactSecrets(err instanceof Error ? err.message : String(err));
-          this.interruption.finishTask();
-          this.listener.onError?.(msg);
-          this.emitStatus("idle", `模型调用失败: ${msg.slice(0, 32)}`);
+          if (this.interruption.snapshot().epoch === epoch && this.interruption.snapshot().phase === "active") {
+            this.interruption.finishTask();
+            this.continuous = false;
+            await this.releaseHeldNow();
+            this.emitStatus("idle", sawParseError ? "模型输出格式异常，已暂停" : "已结束");
+          }
           return;
         }
-      } finally {
-        if (this.activeAbort === ac) this.activeAbort = null;
-      }
 
-      if (shouldReobserve) {
-        consecutiveStale += 1;
-        if (consecutiveStale > 3) {
-          this.interruption.finishTask();
-          this.emitStatus("idle", "画面持续变化，已暂停等待确认");
-          return;
+        const elapsed = this.nowMs() - tickStart;
+        const pad = Math.max(this.settleDelayMs, this.minTickMs - elapsed);
+        if (pad > 0) {
+          await this.waitForFrameOrTimeout(pad);
         }
-        note = "Previous target region changed before clicking; re-observe the fresh frame.";
-        continue;
+        tracker.mark("next_frame", this.nowMs());
       }
-      consecutiveStale = 0;
-
-      if (sawDone || sawWatch) return;
-      if (sawAction) {
-        consecutiveWaits = 0;
-        consecutiveParseErrors = 0;
-        this.consecutiveWatchExpiries = 0;
-      } else if (sawWait) {
-        consecutiveParseErrors = 0;
-        consecutiveWaits += 1;
-        if (consecutiveWaits > 15) {
-          this.interruption.finishTask();
-          this.emitStatus("idle", "连续等待超时，已暂停");
-          return;
-        }
-        continue;
-      } else if (sawParseError !== null && consecutiveParseErrors < 2) {
-        consecutiveParseErrors += 1;
-        note = `Your last output was not a valid command ("${sawParseError.slice(0, 60)}"). Reply ONLY with a raw command verb such as wait 3000, click X Y, or done "summary".`;
-        await this.sleepMs(800);
-        continue;
-      } else {
-        if (this.interruption.snapshot().epoch === epoch && this.interruption.snapshot().phase === "active") {
-          this.interruption.finishTask();
-          this.emitStatus("idle", sawParseError ? "模型输出格式异常，已暂停" : "已结束");
-        }
-        return;
-      }
-      if (this.settleDelayMs > 0) {
-        await this.sleepMs(this.settleDelayMs);
-      }
-      tracker.mark("next_frame", this.nowMs());
+    } finally {
+      this.stopHoldRenewer();
     }
-    this.interruption.finishTask();
-    this.emitStatus("idle", "已达单次最大步数，暂停等待确认");
   }
 
   private async executeParsed(
@@ -593,7 +836,7 @@ export class SessionActor {
     epoch: number,
     baseFrameSeq: number,
     tracker: TimingTracker,
-  ): Promise<"continue" | "action" | "wait" | "done" | "watch" | "reobserve" | "abort"> {
+  ): Promise<"continue" | "action" | "wait" | "keep" | "done" | "watch" | "reobserve" | "abort"> {
     if (this.interruption.snapshot().epoch !== epoch) return "abort";
     tracker.mark("line_ready", this.nowMs());
 
@@ -634,16 +877,32 @@ export class SessionActor {
         this.recordTrace(epoch, cmd.raw, "blocked", res.message, tracker);
         return "action";
       }
+      case "keep":
+        return "keep";
+      case "release_all": {
+        await this.releaseHeldNow();
+        tracker.mark("act_done", this.nowMs());
+        this.history.push("release all");
+        this.recordTrace(epoch, cmd.raw, "ok", undefined, tracker);
+        return "action";
+      }
       case "wait": {
-        const clamped = Math.min(cmd.ms, 10000);
-        const sec = (clamped / 1000).toFixed(1).replace(/\.0$/, "");
-        this.emitStatus("thinking", `等待 ${sec} 秒…`);
+        const hasHeld = this.heldKeys.size > 0 || this.heldButtons.size > 0;
+        // Never stay blind for long while holding a movement key — sample fresh frames at ~5 Hz.
+        const cap = hasHeld ? 180 : this.continuous ? 2500 : 10000;
+        const clamped = Math.min(cmd.ms, cap);
+        if (!hasHeld && clamped >= 500) {
+          const sec = (clamped / 1000).toFixed(1).replace(/\.0$/, "");
+          this.emitStatus("thinking", `等待 ${sec} 秒…`);
+        }
         this.recordTrace(epoch, cmd.raw, "ok", undefined, tracker);
         await this.sleepMs(clamped);
-        return this.interruption.snapshot().epoch === epoch ? "wait" : "abort";
+        return this.interruption.snapshot().epoch === epoch ? (hasHeld ? "action" : "wait") : "abort";
       }
       case "done":
+        this.continuous = false;
         this.interruption.finishTask();
+        await this.releaseHeldNow();
         this.listener.onOverlay?.({ kind: "clear" });
         this.recordTrace(epoch, cmd.raw, "ok", undefined, tracker);
         this.emitStatus("idle", cmd.summary ? `完成：${cmd.summary.slice(0, 24)}` : "已完成");
@@ -676,7 +935,9 @@ export class SessionActor {
         if (cmd.target) {
           this.listener.onOverlay?.({ kind: "confirmed", x: cmd.target.x, y: cmd.target.y });
         }
-        this.emitStatus("active", `执行：${cmd.raw.slice(0, 24)}`);
+        if (this.tickTimestamps.length < 2) {
+          this.emitStatus("active", this.formatLiveLabel(`执行：${cmd.raw.slice(0, 20)}`));
+        }
         const outcome = await this.dispatcher.dispatch({
           epoch,
           action: cmd.action,
@@ -686,6 +947,7 @@ export class SessionActor {
         });
 
         if (outcome.status === "executed") {
+          this.trackExecutedAction(cmd.action);
           tracker.mark("act_done", this.nowMs());
           if (cmd.target) {
             this.listener.onOverlay?.({ kind: "click_pulse", x: cmd.target.x, y: cmd.target.y });
@@ -730,11 +992,15 @@ export class SessionActor {
         }
 
         if (outcome.reason.startsWith("PERMISSION_DENIED")) {
+          this.continuous = false;
           this.interruption.finishTask();
+          await this.releaseHeldNow();
           this.listener.onError?.("缺少辅助功能权限，系统拦截了键鼠操作，请点「权限」开启后重试");
           this.emitStatus("idle", "缺少辅助功能权限");
         } else if (outcome.reason.startsWith("ELEVATION_REQUIRED")) {
+          this.continuous = false;
           this.interruption.finishTask();
+          await this.releaseHeldNow();
           this.listener.onError?.("当前窗口权限更高，需要以管理员权限运行驱动");
           this.emitStatus("idle", "需要管理员权限");
         }

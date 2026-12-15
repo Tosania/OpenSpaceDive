@@ -6,6 +6,7 @@ export interface DesktopConfig {
   deepseekApiKey: string;
   deepseekBaseUrl: string;
   deepseekModel: string;
+  disableThinking: boolean;
   dashscopeApiKey: string;
   qwenRealtimeModel: string;
   qwenVoice: string;
@@ -45,16 +46,20 @@ export function loadConfig(repoRoot: string, defaultRealInput = false): DesktopC
     return Math.max(min, Math.min(max, Math.round(v)));
   };
 
+  const model = get("DEEPSEEK_MODEL", "deepseek-flash");
+  const thinkingRaw = get("OSD_DISABLE_THINKING", "");
+  const disableThinking = thinkingRaw ? thinkingRaw === "1" : /deepseek/i.test(model);
   return {
     deepseekApiKey: get("DEEPSEEK_API_KEY"),
     deepseekBaseUrl: get("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"),
-    deepseekModel: get("DEEPSEEK_MODEL", "deepseek-flash"),
+    deepseekModel: model,
+    disableThinking,
     dashscopeApiKey: get("DASHSCOPE_API_KEY"),
     qwenRealtimeModel: get("QWEN_REALTIME_MODEL", "qwen3.8-omni-flash-realtime"),
     qwenVoice: get("QWEN_VOICE", "Serena"),
     realInput: get("OSD_REAL_INPUT", defaultRealInput ? "1" : "0") === "1",
     fps: num("OSD_FPS", 15, 1, 60),
-    maxEdge: num("OSD_MAX_EDGE", 1280, 544, 2560),
-    jpegQuality: num("OSD_JPEG_QUALITY", 75, 30, 95),
+    maxEdge: num("OSD_MAX_EDGE", 768, 544, 2560),
+    jpegQuality: num("OSD_JPEG_QUALITY", 60, 30, 95),
   };
 }

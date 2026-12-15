@@ -34,8 +34,11 @@ fi
 if [[ -n "${OSD_INITIAL_GOAL:-}" ]]; then
   OPEN_ARGS+=(--env "OSD_INITIAL_GOAL=${OSD_INITIAL_GOAL}")
 fi
-if [[ -n "${OSD_MAX_TURNS:-}" ]]; then
-  OPEN_ARGS+=(--env "OSD_MAX_TURNS=${OSD_MAX_TURNS}")
+if [[ -n "${OSD_CONTINUOUS:-}" ]]; then
+  OPEN_ARGS+=(--env "OSD_CONTINUOUS=${OSD_CONTINUOUS}")
+fi
+if [[ -n "${OSD_DISABLE_THINKING:-}" ]]; then
+  OPEN_ARGS+=(--env "OSD_DISABLE_THINKING=${OSD_DISABLE_THINKING}")
 fi
 
 exec env -u ELECTRON_RUN_AS_NODE open "${OPEN_ARGS[@]}"

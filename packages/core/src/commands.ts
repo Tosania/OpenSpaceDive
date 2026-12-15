@@ -20,6 +20,8 @@ export type ParsedCommand =
   | { kind: "point"; x: number; y: number; label?: string; raw: string }
   | { kind: "open_app"; name: string; raw: string }
   | { kind: "open_url"; url: string; raw: string }
+  | { kind: "release_all"; raw: string }
+  | { kind: "keep"; raw: string }
   | { kind: "wait"; ms: number; raw: string }
   | { kind: "say"; text: string; raw: string }
   | { kind: "done"; summary: string; raw: string };
@@ -294,7 +296,10 @@ export function parseCommandLine(line: string): CommandParseResult | null {
     }
     case "release": {
       const target = tokens[1];
-      if (!target) return { ok: false, raw, reason: "release requires KEY or mouse [button]" };
+      if (!target) return { ok: false, raw, reason: "release requires KEY, mouse [button], or all" };
+      if (target.toLowerCase() === "all") {
+        return { ok: true, command: { kind: "release_all", raw } };
+      }
       if (target.toLowerCase() === "mouse") {
         const button = parseButton(tokens[2], "left");
         if (!button) return { ok: false, raw, reason: "invalid mouse button" };
@@ -375,6 +380,10 @@ export function parseCommandLine(line: string): CommandParseResult | null {
         return { ok: false, raw, reason: 'open_url requires an http(s):// URL' };
       }
       return { ok: true, command: { kind: "open_url", url, raw } };
+    }
+    case "keep":
+    case "noop": {
+      return { ok: true, command: { kind: "keep", raw } };
     }
     case "wait": {
       const ms = parseIntArg(tokens[1]);

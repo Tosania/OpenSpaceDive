@@ -15,6 +15,7 @@ export interface DriverClient {
   clearYield(epoch: number): Promise<DriverResponse>;
   emergencyStop(reason: string): Promise<DriverResponse>;
   releaseAll(): Promise<DriverResponse>;
+  renewHold?(params: { code?: string; button?: "left" | "right" | "middle"; ttl_ms?: number }): Promise<DriverResponse>;
   addWatch(spec: WatchSpec): Promise<DriverResponse>;
   cancelWatch(watchId: string): Promise<DriverResponse>;
 }
@@ -57,6 +58,10 @@ export class RecordingDriver implements DriverClient {
   releaseAll(): Promise<DriverResponse> {
     this.calls.push({ method: "release_all", args: {} });
     return this.ok({});
+  }
+  renewHold(params: { code?: string; button?: "left" | "right" | "middle"; ttl_ms?: number }): Promise<DriverResponse> {
+    this.calls.push({ method: "renew_hold", args: params });
+    return this.ok({ renewed: true });
   }
   addWatch(spec: WatchSpec): Promise<DriverResponse> {
     this.calls.push({ method: "watch_add", args: spec });

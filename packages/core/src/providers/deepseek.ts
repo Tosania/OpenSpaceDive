@@ -4,6 +4,8 @@ export interface VisionTurnInput {
   systemPrompt: string;
   userText: string;
   jpegBase64: string;
+  /** Optional smaller thumbnail of the previous tick's frame for motion awareness. */
+  previousJpegBase64?: string;
   maxTokens?: number;
   temperature?: number;
 }
@@ -18,6 +20,8 @@ export interface OpenAICompatibleConfig {
   baseUrl?: string;
   model?: string;
   name?: string;
+  /** Disable hidden reasoning tokens (drops deepseek-flash latency from ~900 ms to ~120 ms). */
+  disableThinking?: boolean;
   extraHeaders?: Record<string, string>;
   fetchFn?: typeof fetch;
 }
@@ -53,6 +57,7 @@ export class OpenAICompatibleVisionProvider implements VisionModelProvider {
   private readonly apiKey: string;
   private readonly endpoint: string;
   private readonly model: string;
+  private readonly disableThinking: boolean;
   private readonly extraHeaders: Record<string, string>;
   private readonly fetchFn: typeof fetch;
 
@@ -62,30 +67,37 @@ export class OpenAICompatibleVisionProvider implements VisionModelProvider {
     this.endpoint = base.endsWith("/chat/completions") ? base : `${base}/chat/completions`;
     this.model = config.model ?? DEFAULT_MODEL;
     this.name = config.name ?? `openai-compat:${this.model}`;
+    this.disableThinking = config.disableThinking ?? /deepseek/i.test(this.model);
     this.extraHeaders = config.extraHeaders ?? {};
     this.fetchFn = config.fetchFn ?? fetch;
   }
 
   async *streamTurn(input: VisionTurnInput, signal: AbortSignal): AsyncIterable<string> {
-    const body = {
+    const content: Array<Record<string, unknown>> = [{ type: "text", text: input.userText }];
+    if (input.previousJpegBase64) {
+      content.push({
+        type: "image_url",
+        image_url: { url: `data:image/jpeg;base64,${input.previousJpegBase64}` },
+      });
+    }
+    content.push({
+      type: "image_url",
+      image_url: { url: `data:image/jpeg;base64,${input.jpegBase64}` },
+    });
+
+    const body: Record<string, unknown> = {
       model: this.model,
       stream: true,
       temperature: input.temperature ?? 0.1,
-      max_tokens: input.maxTokens ?? 256,
+      max_tokens: input.maxTokens ?? (this.disableThinking ? 96 : 256),
       messages: [
         { role: "system", content: input.systemPrompt },
-        {
-          role: "user",
-          content: [
-            { type: "text", text: input.userText },
-            {
-              type: "image_url",
-              image_url: { url: `data:image/jpeg;base64,${input.jpegBase64}` },
-            },
-          ],
-        },
+        { role: "user", content },
       ],
     };
+    if (this.disableThinking) {
+      body.thinking = { type: "disabled" };
+    }
 
     const headers: Record<string, string> = {
       "Content-Type": "application/json",

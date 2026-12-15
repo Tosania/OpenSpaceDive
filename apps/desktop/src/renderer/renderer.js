@@ -6,6 +6,7 @@ const canvas = new OverlayCanvas(document.getElementById("overlay-canvas"));
 
 const dot = document.getElementById("dot");
 const label = document.getElementById("label");
+const autoBtn = document.getElementById("auto-btn");
 const resumeBtn = document.getElementById("resume-btn");
 const askBtn = document.getElementById("ask-btn");
 const micBtn = document.getElementById("mic-btn");
@@ -88,6 +89,15 @@ goalForm.addEventListener("submit", async (ev) => {
   closeGoalForm();
   if (text) {
     await api.submitGoal(text);
+  }
+});
+
+let currentPhase = "idle";
+autoBtn.addEventListener("click", () => {
+  if (currentPhase === "active" || currentPhase === "thinking" || currentPhase === "watching") {
+    void api.stopTask();
+  } else {
+    void api.startAutopilot();
   }
 });
 
@@ -256,9 +266,14 @@ api.onMeta((meta) => {
 
 api.onStatus((status) => {
   if (!status) return;
+  currentPhase = status.phase || "idle";
   label.textContent = status.label || "待命中";
-  dot.className = `dot ${status.phase || "idle"}`;
-  const canResume = status.phase === "yielded" || status.phase === "stopped";
+  dot.className = `dot ${currentPhase}`;
+  const isRunning = currentPhase === "active" || currentPhase === "thinking" || currentPhase === "watching";
+  autoBtn.textContent = isRunning ? "暂停" : "自动";
+  autoBtn.classList.toggle("on", isRunning);
+  autoBtn.classList.toggle("accent", !isRunning);
+  const canResume = currentPhase === "yielded" || currentPhase === "stopped";
   resumeBtn.classList.toggle("hidden", !canResume);
 });
 

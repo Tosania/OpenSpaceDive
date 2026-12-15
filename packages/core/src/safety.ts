@@ -509,6 +509,12 @@ export class InterruptionController {
     this.sawMeaningfulPartial = false;
   }
 
+  cancelTask(): number {
+    this.epoch += 1;
+    this.finishTask();
+    return this.epoch;
+  }
+
   onEmergencyStop(): number {
     this.epoch += 1;
     this.phase = "stopped";
