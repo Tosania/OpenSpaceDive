@@ -1,7 +1,23 @@
-import { DEFAULT_HOLD_MS, DEFAULT_HOLD_TTL_MS, type DriverAction, type MouseButton } from "./protocol.js";
+import {
+  DEFAULT_HOLD_MS,
+  DEFAULT_HOLD_TTL_MS,
+  type DriverAction,
+  type MouseButton,
+  type Rect,
+  type WatchPredicate,
+} from "./protocol.js";
 
 export type ParsedCommand =
   | { kind: "action"; action: DriverAction; raw: string; target?: { x: number; y: number } }
+  | {
+      kind: "watch";
+      roi: Rect;
+      predicate: WatchPredicate;
+      ttlMs: number;
+      onHit: "wake" | DriverAction;
+      raw: string;
+    }
+  | { kind: "point"; x: number; y: number; label?: string; raw: string }
   | { kind: "wait"; ms: number; raw: string }
   | { kind: "say"; text: string; raw: string }
   | { kind: "done"; summary: string; raw: string };
@@ -285,6 +301,66 @@ export function parseCommandLine(line: string): CommandParseResult | null {
       const code = normalizeKeyCode(target);
       if (!code) return { ok: false, raw, reason: `unknown key: ${target}` };
       return { ok: true, command: { kind: "action", action: { kind: "key_up", code }, raw } };
+    }
+    case "point": {
+      const x = parseIntArg(tokens[1]);
+      const y = parseIntArg(tokens[2]);
+      if (x === null || y === null) return { ok: false, raw, reason: "point requires X Y [label]" };
+      return {
+        ok: true,
+        command: { kind: "point", x, y, ...(tokens[3] ? { label: tokens[3] } : {}), raw },
+      };
+    }
+    case "watch": {
+      const mode = tokens[1]?.toLowerCase();
+      const x = parseIntArg(tokens[2]);
+      const y = parseIntArg(tokens[3]);
+      const w = parseIntArg(tokens[4]);
+      const h = parseIntArg(tokens[5]);
+      if ((mode !== "diff" && mode !== "color") || x === null || y === null || w === null || h === null || w <= 0 || h <= 0) {
+        return { ok: false, raw, reason: "watch requires diff|color X Y W H ..." };
+      }
+      const roi: Rect = { x: Math.max(0, x), y: Math.max(0, y), w, h };
+      let predicate: WatchPredicate;
+      let cursor = 6;
+      if (mode === "diff") {
+        const thresh = Number(tokens[6]);
+        if (!Number.isFinite(thresh) || thresh <= 0) {
+          return { ok: false, raw, reason: "watch diff requires positive threshold" };
+        }
+        cursor = 7;
+        const frames = tokens[cursor] && /^\d+$/.test(tokens[cursor]!) ? Number(tokens[cursor++]) : 2;
+        predicate = { kind: "frame_diff", threshold: thresh, consecutive_frames: Math.max(1, frames) };
+      } else {
+        const parseRange = (s: string | undefined): [number, number] | null => {
+          if (!s) return null;
+          const m = /^(\d+)-(\d+)$/.exec(s);
+          if (!m) return null;
+          const a = Math.min(255, Number(m[1]));
+          const b = Math.min(255, Number(m[2]));
+          return a <= b ? [a, b] : [b, a];
+        };
+        const r = parseRange(tokens[6]);
+        const g = parseRange(tokens[7]);
+        const b = parseRange(tokens[8]);
+        if (!r || !g || !b) {
+          return { ok: false, raw, reason: "watch color requires R0-R1 G0-G1 B0-B1" };
+        }
+        cursor = 9;
+        const frames = tokens[cursor] && /^\d+$/.test(tokens[cursor]!) ? Number(tokens[cursor++]) : 2;
+        predicate = { kind: "mean_color", r, g, b, consecutive_frames: Math.max(1, frames) };
+      }
+      let ttlMs = 30000;
+      if (tokens[cursor] && /^\d+$/.test(tokens[cursor]!)) {
+        ttlMs = Math.max(100, Math.min(600000, Number(tokens[cursor++])));
+      }
+      let onHit: "wake" | DriverAction = "wake";
+      if (tokens[cursor]?.toLowerCase() === "press" && tokens[cursor + 1]) {
+        const code = normalizeKeyCode(tokens[cursor + 1]!);
+        if (!code) return { ok: false, raw, reason: `unknown watch key: ${tokens[cursor + 1]}` };
+        onHit = { kind: "key_tap", code, hold_ms: DEFAULT_HOLD_MS };
+      }
+      return { ok: true, command: { kind: "watch", roi, predicate, ttlMs, onHit, raw } };
     }
     case "wait": {
       const ms = parseIntArg(tokens[1]);

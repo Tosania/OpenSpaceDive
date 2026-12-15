@@ -108,6 +108,21 @@ export class DriverProcess implements DriverClient {
   cancelWatch(watchId: string): Promise<DriverResponse> {
     return this.request("watch_cancel", { watch_id: watchId });
   }
+  captureStart(params: {
+    fps?: number;
+    max_edge?: number;
+    heartbeat_ms?: number;
+    exclude_pids?: number[];
+    exclude_wids?: number[];
+  }): Promise<DriverResponse> {
+    return this.request("capture_start", params as Record<string, unknown>);
+  }
+  captureStop(): Promise<DriverResponse> {
+    return this.request("capture_stop");
+  }
+  captureInfo(): Promise<DriverResponse> {
+    return this.request("capture_info");
+  }
 
   async shutdown(): Promise<void> {
     if (!this.child.killed && this.child.exitCode === null) {

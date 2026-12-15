@@ -3,3 +3,7 @@ export * from "./commands.js";
 export * from "./safety.js";
 export * from "./telemetry.js";
 export * from "./driver-client.js";
+export * from "./prompt.js";
+export * from "./session.js";
+export * from "./providers/deepseek.js";
+export * from "./providers/qwen-realtime.js";
