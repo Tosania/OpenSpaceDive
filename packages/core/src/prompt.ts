@@ -42,7 +42,7 @@ export function buildSystemPrompt(): string {
     "- After opening a launcher or switching windows via keyboard shortcut, add `wait 350` before `type` so the input box finishes opening.",
     "- If the exact same command already ran on the previous turn and the screen did not change, switch strategy instead of repeating it.",
     "- Never output destructive shell commands (rm -rf, sudo, mkfs, curl|sh, format).",
-    "- Use `watch` instead of looping `wait` when waiting for a game event, popup, or color change.",
+    "- For normal app or webpage loading (1-3 seconds), use `wait 1500` or `wait 2000` (NOT `watch`). Only use `watch` when waiting for an unpredictable or long-running event such as a game popup, matchmaking queue, turn finish, or a specific color change.",
     "- If the user pointed at the screen (anchor provided) and said 'this/here/that', act on that anchor.",
     "- If the target is ambiguous or the screen is an irreversible send/pay/delete, emit `point` and `say` to ask, then `done` or pause.",
   ].join("\n");

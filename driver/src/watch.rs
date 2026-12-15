@@ -10,7 +10,7 @@ struct ActiveWatch {
     predicate: WatchPredicate,
     expires_at: Instant,
     on_hit: Option<WatchOnHit>,
-    prev_luma: Option<Vec<u8>>,
+    baseline_luma: Option<Vec<u8>>,
     streak: u32,
 }
 
@@ -45,7 +45,7 @@ impl WatchRegistry {
             predicate: spec.predicate,
             expires_at: now + ttl,
             on_hit: spec.on_hit,
-            prev_luma: None,
+            baseline_luma: None,
             streak: 0,
         });
     }
@@ -58,6 +58,19 @@ impl WatchRegistry {
 
     pub fn clear_all(&mut self) {
         self.watches.clear();
+    }
+
+    pub fn drain_expired(&mut self, now: Instant) -> Vec<String> {
+        let mut expired = Vec::new();
+        self.watches.retain(|w| {
+            if now >= w.expires_at {
+                expired.push(w.watch_id.clone());
+                false
+            } else {
+                true
+            }
+        });
+        expired
     }
 
     pub fn evaluate_frame(
@@ -110,23 +123,26 @@ impl WatchRegistry {
                             luma.push(y_val);
                         }
                     }
-                    let diff = if let Some(prev) = &w.prev_luma {
-                        if prev.len() == luma.len() && !luma.is_empty() {
-                            let sum: u64 = prev
+                    // Compare against the initial baseline frame of the watch (not the immediately
+                    // preceding frame), so both one-frame popups and gradual fade-ins satisfy
+                    // consecutive_frames >= 2 once the region diverges from baseline.
+                    let (matched, diff) = if let Some(base) = &w.baseline_luma {
+                        if base.len() == luma.len() && !luma.is_empty() {
+                            let sum: u64 = base
                                 .iter()
                                 .zip(luma.iter())
                                 .map(|(a, b)| a.abs_diff(*b) as u64)
                                 .sum();
-                            sum as f32 / luma.len() as f32
+                            let d = sum as f32 / luma.len() as f32;
+                            (d >= *threshold, d)
                         } else {
-                            0.0
+                            (false, 0.0)
                         }
                     } else {
-                        0.0
+                        w.baseline_luma = Some(luma);
+                        (false, 0.0)
                     };
-                    let had_prev = w.prev_luma.is_some();
-                    w.prev_luma = Some(luma);
-                    (had_prev && diff >= *threshold, diff, consecutive_frames.unwrap_or(1).max(1))
+                    (matched, diff, consecutive_frames.unwrap_or(1).max(1))
                 }
                 WatchPredicate::MeanColor {
                     r: rr,
@@ -235,5 +251,50 @@ mod tests {
             .evaluate_frame(&red, 2, 2, 8, false, t0 + Duration::from_millis(32))
             .hits
             .is_empty());
+    }
+
+    #[test]
+    fn frame_diff_uses_baseline_for_instant_and_gradual_changes_and_drains_expired() {
+        let mut reg = WatchRegistry::default();
+        let t0 = Instant::now();
+        reg.add(
+            WatchAddParams {
+                watch_id: "instant".into(),
+                epoch: 1,
+                roi: Rect { x: 0, y: 0, w: 2, h: 2 },
+                predicate: WatchPredicate::FrameDiff {
+                    threshold: 20.0,
+                    consecutive_frames: Some(2),
+                },
+                ttl_ms: 5000,
+                on_hit: None,
+            },
+            t0,
+        );
+        let dark = vec![10, 10, 10, 255].repeat(4);
+        let bright = vec![200, 200, 200, 255].repeat(4);
+        assert!(reg.evaluate_frame(&dark, 2, 2, 8, false, t0).hits.is_empty());
+        // Single-frame jump: 1st bright frame is streak 1, 2nd identical bright frame must fire!
+        assert!(reg.evaluate_frame(&bright, 2, 2, 8, false, t0 + Duration::from_millis(16)).hits.is_empty());
+        let hit = reg.evaluate_frame(&bright, 2, 2, 8, false, t0 + Duration::from_millis(32));
+        assert_eq!(hit.hits.len(), 1);
+        assert_eq!(hit.hits[0].watch_id, "instant");
+
+        reg.add(
+            WatchAddParams {
+                watch_id: "ttl".into(),
+                epoch: 1,
+                roi: Rect { x: 0, y: 0, w: 2, h: 2 },
+                predicate: WatchPredicate::FrameDiff {
+                    threshold: 50.0,
+                    consecutive_frames: Some(2),
+                },
+                ttl_ms: 100,
+                on_hit: None,
+            },
+            t0,
+        );
+        let exp = reg.drain_expired(t0 + Duration::from_millis(150));
+        assert_eq!(exp, vec!["ttl"]);
     }
 }

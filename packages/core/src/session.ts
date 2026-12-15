@@ -109,6 +109,8 @@ export class SessionActor {
   private lastDuck = false;
   private watchSeq = 0;
   private waitingWatchId: string | null = null;
+  private waitingWatchEpoch = 0;
+  private consecutiveWatchExpiries = 0;
   private confirmWaiters = new Map<string, ConfirmWaiter>();
 
   constructor(
@@ -165,7 +167,12 @@ export class SessionActor {
       this.activeAbort.abort();
       this.activeAbort = null;
     }
-    this.waitingWatchId = null;
+    if (this.waitingWatchId) {
+      const wid = this.waitingWatchId;
+      this.waitingWatchId = null;
+      this.waitingWatchEpoch = 0;
+      void this.driver.cancelWatch(wid);
+    }
   }
 
   private rejectAllConfirmations(reason: string): void {
@@ -191,6 +198,7 @@ export class SessionActor {
     this.rejectAllConfirmations("new_goal");
     this.currentGoal = trimmed;
     this.history = [];
+    this.consecutiveWatchExpiries = 0;
     const epoch = this.interruption.startTask();
     this.confirmations.invalidateBeforeEpoch(epoch);
     this.listener.onOverlay?.({ kind: "clear" });
@@ -353,13 +361,16 @@ export class SessionActor {
         this.listener.onOverlay?.({ kind: "clear" });
         if (this.waitingWatchId === wid && epoch === this.interruption.snapshot().epoch) {
           this.waitingWatchId = null;
+          this.waitingWatchEpoch = 0;
+          this.consecutiveWatchExpiries = 0;
           if (executed) {
+            this.interruption.finishTask();
             this.history.push(`watch ${wid} hit (pre-authorized action executed)`);
             this.listener.onHandEvent?.(`hand.watch_hit: ${wid} triggered pre-authorized action`);
-            this.emitStatus("idle", "盯梢命中并已执行预授权动作");
+            this.emitStatus("idle", "等待区域已触发并执行预授权动作");
           } else {
             this.history.push(`watch ${wid} hit`);
-            this.emitStatus("thinking", "盯梢区域已变化，重新观察…");
+            this.emitStatus("thinking", "画面已变化，继续观察…");
             void this.runLoop(epoch, `watch ${wid} triggered`);
           }
         }
@@ -367,11 +378,29 @@ export class SessionActor {
       }
       case "watch_expired": {
         const wid = String(ev.data.watch_id ?? "");
+        const snap = this.interruption.snapshot();
         if (this.waitingWatchId === wid) {
+          const watchEpoch = this.waitingWatchEpoch;
           this.waitingWatchId = null;
+          this.waitingWatchEpoch = 0;
           this.listener.onOverlay?.({ kind: "clear" });
-          this.history.push(`watch ${wid} expired`);
-          this.emitStatus("idle", "盯梢已超时结束");
+          this.history.push(`watch ${wid} expired (no change detected)`);
+          this.consecutiveWatchExpiries += 1;
+          if (
+            this.currentGoal &&
+            snap.epoch === watchEpoch &&
+            snap.phase === "active" &&
+            this.consecutiveWatchExpiries <= 2
+          ) {
+            this.emitStatus("thinking", "等待超时，重新检查当前画面…");
+            void this.runLoop(
+              watchEpoch,
+              `watch ${wid} timed out with no further change (the screen may already be ready); inspect the fresh frame and proceed or use done.`,
+            );
+          } else {
+            this.interruption.finishTask();
+            this.emitStatus("idle", "等待超时，未检测到目标变化");
+          }
         }
         break;
       }
@@ -399,6 +428,7 @@ export class SessionActor {
   private async runLoop(epoch: number, initialNote?: string): Promise<void> {
     let note = initialNote;
     let consecutiveStale = 0;
+    let consecutiveWaits = 0;
     for (let turn = 0; turn < this.maxTurns; turn++) {
       if (!(await this.waitWhileSoftPaused(epoch))) return;
       if (!this.model) return;
@@ -409,6 +439,7 @@ export class SessionActor {
       tracker.mark("frame_ready", this.nowMs());
       if (this.interruption.snapshot().epoch !== epoch) return;
       if (!frame) {
+        this.interruption.finishTask();
         this.listener.onError?.("无法获取屏幕画面（请检查屏幕录制权限）");
         this.emitStatus("idle", "无法获取屏幕画面");
         return;
@@ -434,6 +465,7 @@ export class SessionActor {
       let sawDone = false;
       let sawWatch = false;
       let sawAction = false;
+      let sawWait = false;
       let shouldReobserve = false;
       let firstToken = false;
 
@@ -465,6 +497,7 @@ export class SessionActor {
             if (flow === "done") sawDone = true;
             if (flow === "watch") sawWatch = true;
             if (flow === "action") sawAction = true;
+            if (flow === "wait") sawWait = true;
           }
         }
         if (!shouldReobserve) {
@@ -482,6 +515,7 @@ export class SessionActor {
             if (flow === "done") sawDone = true;
             if (flow === "watch") sawWatch = true;
             if (flow === "action") sawAction = true;
+            if (flow === "wait") sawWait = true;
           }
         }
       } catch (err) {
@@ -491,6 +525,7 @@ export class SessionActor {
           return;
         } else {
           const msg = redactSecrets(err instanceof Error ? err.message : String(err));
+          this.interruption.finishTask();
           this.listener.onError?.(msg);
           this.emitStatus("idle", `模型调用失败: ${msg.slice(0, 32)}`);
           return;
@@ -502,6 +537,7 @@ export class SessionActor {
       if (shouldReobserve) {
         consecutiveStale += 1;
         if (consecutiveStale > 3) {
+          this.interruption.finishTask();
           this.emitStatus("idle", "画面持续变化，已暂停等待确认");
           return;
         }
@@ -510,12 +546,30 @@ export class SessionActor {
       }
       consecutiveStale = 0;
 
-      if (sawDone || sawWatch || !sawAction) return;
+      if (sawDone || sawWatch) return;
+      if (sawAction) {
+        consecutiveWaits = 0;
+        this.consecutiveWatchExpiries = 0;
+      } else if (sawWait) {
+        consecutiveWaits += 1;
+        if (consecutiveWaits > 5) {
+          this.interruption.finishTask();
+          this.emitStatus("idle", "连续等待超时，已暂停");
+          return;
+        }
+        continue;
+      } else {
+        if (this.interruption.snapshot().epoch === epoch && this.interruption.snapshot().phase === "active") {
+          this.interruption.finishTask();
+        }
+        return;
+      }
       if (this.settleDelayMs > 0) {
         await this.sleepMs(this.settleDelayMs);
       }
       tracker.mark("next_frame", this.nowMs());
     }
+    this.interruption.finishTask();
     this.emitStatus("idle", "已达单次最大步数，暂停等待确认");
   }
 
@@ -524,7 +578,7 @@ export class SessionActor {
     epoch: number,
     baseFrameSeq: number,
     tracker: TimingTracker,
-  ): Promise<"continue" | "action" | "done" | "watch" | "reobserve" | "abort"> {
+  ): Promise<"continue" | "action" | "wait" | "done" | "watch" | "reobserve" | "abort"> {
     if (this.interruption.snapshot().epoch !== epoch) return "abort";
     tracker.mark("line_ready", this.nowMs());
 
@@ -557,24 +611,32 @@ export class SessionActor {
         if (res.ok) {
           this.history.push(`${cmd.raw} -> OK: ${res.message}`);
           this.recordTrace(epoch, cmd.raw, "ok", undefined, tracker);
-          await this.sleepMs(400);
+          // Give web pages slightly longer to paint before the next screenshot.
+          await this.sleepMs(isApp ? 600 : 1500);
           return this.interruption.snapshot().epoch === epoch ? "action" : "abort";
         }
         this.history.push(`${cmd.raw} -> FAILED: ${res.message}`);
         this.recordTrace(epoch, cmd.raw, "blocked", res.message, tracker);
         return "action";
       }
-      case "wait":
-        await this.sleepMs(cmd.ms);
-        return this.interruption.snapshot().epoch === epoch ? "continue" : "abort";
+      case "wait": {
+        const clamped = Math.min(cmd.ms, 10000);
+        this.emitStatus("thinking", `等待 ${(clamped / 1000).toFixed(clamped < 1000 ? 1 : 0)} 秒…`);
+        this.recordTrace(epoch, cmd.raw, "ok", undefined, tracker);
+        await this.sleepMs(clamped);
+        return this.interruption.snapshot().epoch === epoch ? "wait" : "abort";
+      }
       case "done":
+        this.interruption.finishTask();
         this.listener.onOverlay?.({ kind: "clear" });
+        this.recordTrace(epoch, cmd.raw, "ok", undefined, tracker);
         this.emitStatus("idle", cmd.summary ? `完成：${cmd.summary.slice(0, 24)}` : "已完成");
         this.listener.onHandEvent?.(`hand.done: ${cmd.summary || this.currentGoal}`);
         return "done";
       case "watch": {
         const watchId = `w_${++this.watchSeq}`;
         this.waitingWatchId = watchId;
+        this.waitingWatchEpoch = epoch;
         await this.driver.addWatch({
           watch_id: watchId,
           epoch,
@@ -583,9 +645,10 @@ export class SessionActor {
           ttl_ms: cmd.ttlMs,
           on_hit: cmd.onHit,
         });
-        this.listener.onOverlay?.({ kind: "watch_roi", watchId, roi: cmd.roi, label: "盯梢中…" });
-        this.emitStatus("watching", "正在盯梢屏幕区域变化…");
+        this.listener.onOverlay?.({ kind: "watch_roi", watchId, roi: cmd.roi, label: "等待变化" });
+        this.emitStatus("watching", "正在等待区域变化…");
         this.history.push(cmd.raw);
+        this.recordTrace(epoch, cmd.raw, "ok", undefined, tracker);
         return "watch";
       }
       case "action": {
@@ -651,9 +714,11 @@ export class SessionActor {
         }
 
         if (outcome.reason.startsWith("PERMISSION_DENIED")) {
+          this.interruption.finishTask();
           this.listener.onError?.("缺少辅助功能权限，系统拦截了键鼠操作，请点「权限」开启后重试");
           this.emitStatus("idle", "缺少辅助功能权限");
         } else if (outcome.reason.startsWith("ELEVATION_REQUIRED")) {
+          this.interruption.finishTask();
           this.listener.onError?.("当前窗口权限更高，需要以管理员权限运行驱动");
           this.emitStatus("idle", "需要管理员权限");
         }

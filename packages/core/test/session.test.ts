@@ -324,3 +324,54 @@ test("SessionActor re-observes on stale click and runs open_app/open_url fallbac
   assert.deepEqual(openedApps, ["云原神"]);
   assert.deepEqual(openedUrls, ["https://ys.mihoyo.com/cloud"]);
 });
+
+test("SessionActor continues after wait-only turn, re-checks on watch_expired, and ignores user_yield after done", async () => {
+  const driver = new RecordingDriver();
+  const statuses: SessionStatus[] = [];
+  let turn = 0;
+
+  const model: VisionModelProvider = {
+    name: "fake-wait-watch",
+    async *streamTurn() {
+      turn++;
+      if (turn === 1) {
+        yield "wait 1500\n";
+      } else if (turn === 2) {
+        yield "watch diff 0 0 200 200 15 2 3000\n";
+      } else if (turn === 3) {
+        yield 'done "all good"\n';
+      }
+    },
+  };
+
+  const session = new SessionActor(
+    driver,
+    model,
+    async () => ({ seq: turn * 2, width: 1280, height: 720, jpegBase64: "AAAA", tsMs: Date.now() }),
+    { onStatus: (s) => statuses.push(s) },
+    { sleepMs: async () => {} },
+  );
+
+  await session.submitGoal("等加载完");
+  assert.equal(turn, 2, "wait-only turn must advance to turn 2 and register watch");
+
+  // Simulate watch_expired -> should resume runLoop on turn 3 and reach done.
+  await session.onDriverEvent({
+    type: "event",
+    event: "watch_expired",
+    ts_ms: Date.now(),
+    data: { watch_id: "w_1" },
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(turn, 3, "watch_expired must re-inspect the screen instead of abandoning the task");
+  assert.equal(session.interruption.snapshot().phase, "idle");
+
+  // Typing after done must NOT emit a spurious "yielded" status.
+  await session.onDriverEvent({
+    type: "event",
+    event: "user_yield",
+    ts_ms: Date.now(),
+    data: { kind: "key_down", x: 100, y: 100 },
+  });
+  assert.equal(statuses.some((s) => s.phase === "yielded"), false);
+});

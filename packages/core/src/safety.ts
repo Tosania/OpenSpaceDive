@@ -501,6 +501,14 @@ export class InterruptionController {
     this.duckTts = false;
   }
 
+  finishTask(): void {
+    this.phase = "idle";
+    this.duckTts = false;
+    this.speechStartMs = null;
+    this.speechEndMs = null;
+    this.sawMeaningfulPartial = false;
+  }
+
   onEmergencyStop(): number {
     this.epoch += 1;
     this.phase = "stopped";

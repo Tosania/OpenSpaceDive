@@ -89,7 +89,7 @@ export class OverlayCanvas {
         this.pulses.push({ x: cue.x, y: cue.y, start: now, dur: 420 });
         break;
       case "watch_roi":
-        this.watchRoi = { roi: cue.roi, label: cue.label || "盯梢中", start: now };
+        this.watchRoi = { roi: cue.roi, label: cue.label || "等待变化", start: now };
         break;
       case "anchor":
         this.anchor = { x: cue.x, y: cue.y, expires: now + 6000 };
@@ -138,18 +138,18 @@ export class OverlayCanvas {
 
     if (this.watchRoi) {
       const { roi, label, start } = this.watchRoi;
-      const pulse = 0.55 + 0.45 * Math.sin((now - start) / 280);
+      const pulse = 0.4 + 0.3 * Math.sin((now - start) / 450);
       ctx.save();
       ctx.strokeStyle = `rgba(245, 158, 11, ${pulse.toFixed(2)})`;
-      ctx.fillStyle = "rgba(245, 158, 11, 0.08)";
-      ctx.lineWidth = 2;
-      ctx.setLineDash([8, 6]);
+      ctx.fillStyle = "rgba(245, 158, 11, 0.025)";
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([6, 6]);
       ctx.fillRect(roi.x, roi.y, roi.w, roi.h);
       ctx.strokeRect(roi.x, roi.y, roi.w, roi.h);
       ctx.setLineDash([]);
       ctx.font = '600 11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
-      ctx.fillStyle = "rgba(245, 158, 11, 0.95)";
-      ctx.fillText(label, roi.x + 4, Math.max(14, roi.y - 6));
+      ctx.fillStyle = "rgba(245, 158, 11, 0.85)";
+      ctx.fillText(label, roi.x + 6, Math.max(14, roi.y + 16));
       ctx.restore();
     }
 

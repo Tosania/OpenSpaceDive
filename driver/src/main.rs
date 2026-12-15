@@ -253,6 +253,7 @@ impl Shared {
                     let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                     let busy = matches!(st.gate.state(), GateState::Open | GateState::SoftPaused);
                     if busy {
+                        st.watches.clear_all();
                         st.gate.yield_to_user();
                     }
                     busy
@@ -849,13 +850,17 @@ fn main() {
     let watchdog = thread::spawn(move || {
         while wd_shared.running.load(Ordering::Relaxed) {
             thread::sleep(Duration::from_millis(25));
-            let expired = {
+            let now = Instant::now();
+            let (expired_holds, expired_watches) = {
                 let mut st = wd_shared.state.lock().unwrap_or_else(|e| e.into_inner());
-                st.held.drain_expired(Instant::now())
+                (st.held.drain_expired(now), st.watches.drain_expired(now))
             };
-            for item in expired {
+            for item in expired_holds {
                 wd_shared.release_item(&item);
                 wd_shared.emit("hold_expired", json!({ "item": item.label() }));
+            }
+            for wid in expired_watches {
+                wd_shared.emit("watch_expired", json!({ "watch_id": wid }));
             }
         }
     });
