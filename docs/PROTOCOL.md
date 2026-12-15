@@ -80,6 +80,7 @@
 - `GATE_PAUSED`：写操作门禁处于软暂停状态。
 - `GATE_YIELDED`：用户已接管输入，必须等用户恢复。
 - `GATE_STOPPED`：处于急停锁定状态。
+- `PERMISSION_DENIED`：缺少系统输入权限（如 macOS 未授予辅助功能），驱动拒绝静默丢弃事件。
 - `ELEVATION_REQUIRED`：Windows 前台窗口权限高于驱动，拒绝注入。
 - `INVALID_PARAMS`：参数缺失、越界或未知键码。
 - `UNSUPPORTED`：当前平台尚未实现该能力。

@@ -61,16 +61,18 @@ export class VoiceAudioEngine {
     const source = this.ctx.createMediaStreamSource(this.stream);
     this.worklet = new AudioWorkletNode(this.ctx, "pcm16-vad-processor");
     this.worklet.port.onmessage = (ev) => {
-      const { pcm, level, speechActive } = ev.data;
+      const { pcm, rms, level, speechActive } = ev.data;
       this.cb.onLevel?.(level);
-      if (speechActive) {
-        this.duck(true);
-      }
-      if (speechActive !== this.lastSpeech) {
-        this.lastSpeech = speechActive;
+      // While TTS is playing out of speakers, require stronger near-field energy so residual
+      // speaker echo does not falsely soft-pause mouse/keyboard writes (Qwen's echo-aware VAD
+      // and partial transcripts still handle softer interruptions).
+      const ttsPlaying = this.activeSources.size > 0;
+      const effectiveSpeech = ttsPlaying ? rms >= 0.12 : speechActive;
+      if (effectiveSpeech !== this.lastSpeech) {
+        this.lastSpeech = effectiveSpeech;
       }
       // Send VAD on every frame so the core tracks exact 80 ms speech / 600 ms silence windows.
-      this.cb.onVad?.(speechActive);
+      this.cb.onVad?.(effectiveSpeech);
       this.cb.onPcmBase64?.(arrayBufferToBase64(pcm));
     };
     source.connect(this.worklet);

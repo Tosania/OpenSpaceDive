@@ -493,8 +493,16 @@ fn execute_action(shared: &Shared, epoch: u64, action: DriverAction) -> Result<V
                 }
             }
             let hold = Duration::from_millis(hold_ms.unwrap_or(DEFAULT_HOLD_MS).min(5_000));
+            let stagger = if shared.is_stub {
+                Duration::ZERO
+            } else {
+                Duration::from_millis(10)
+            };
             let mut pressed: Vec<&str> = Vec::with_capacity(codes.len());
-            for c in &codes {
+            for (i, c) in codes.iter().enumerate() {
+                if i > 0 && !stagger.is_zero() {
+                    thread::sleep(stagger);
+                }
                 if let Err(err) = shared.backend.key_down(c) {
                     for rev in pressed.iter().rev() {
                         let _ = shared.backend.key_up(rev);
@@ -506,7 +514,10 @@ fn execute_action(shared: &Shared, epoch: u64, action: DriverAction) -> Result<V
             if !hold.is_zero() {
                 thread::sleep(hold);
             }
-            for rev in pressed.iter().rev() {
+            for (i, rev) in pressed.iter().rev().enumerate() {
+                if i > 0 && !stagger.is_zero() {
+                    thread::sleep(stagger);
+                }
                 let _ = shared.backend.key_up(rev);
             }
         }

@@ -69,6 +69,7 @@ export type DriverErrorCode =
   | "GATE_PAUSED"
   | "GATE_YIELDED"
   | "GATE_STOPPED"
+  | "PERMISSION_DENIED"
   | "ELEVATION_REQUIRED"
   | "INVALID_PARAMS"
   | "UNSUPPORTED"

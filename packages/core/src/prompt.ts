@@ -3,6 +3,7 @@ import type { PointerAnchor } from "./safety.js";
 export interface PromptContext {
   width: number;
   height: number;
+  environmentHint?: string;
 }
 
 /**
@@ -28,12 +29,18 @@ export function buildSystemPrompt(): string {
     "  watch diff X Y W H THRESHOLD [FRAMES] [TTL_MS] [press KEY]",
     "  watch color X Y W H R0-R1 G0-G1 B0-B1 [FRAMES] [TTL_MS] [press KEY]",
     '  point X Y ["short label"]              # highlight candidate without clicking',
+    '  open_app "AppName"                     # open or bring an installed app to front via the OS (preferred over shortcuts)',
+    '  open_url "https://..."                 # open an http(s) web page in the default browser',
     "  wait MS",
     '  say "very short spoken status"         # NEVER claim done before the final action',
     '  done "short summary"                   # stop the task once verified on screen',
     "",
     "Rules:",
     "- Every single line MUST start with a valid command verb above. Never emit prose lines like 'Wait for the screen to update...'.",
+    "- ALWAYS prefer `open_app \"name\"` to open or switch apps, and `open_url \"https://...\"` to open web pages or cloud web games. Do NOT guess launcher shortcuts (like cmd+space) unless `open_app` failed or the user explicitly asked for a shortcut.",
+    "- If `open_app` reports an app is not installed, check the closest matches or use `open_url` / a browser if it is a web service; never loop repeating the same failed command.",
+    "- After opening a launcher or switching windows via keyboard shortcut, add `wait 350` before `type` so the input box finishes opening.",
+    "- If the exact same command already ran on the previous turn and the screen did not change, switch strategy instead of repeating it.",
     "- Never output destructive shell commands (rm -rf, sudo, mkfs, curl|sh, format).",
     "- Use `watch` instead of looping `wait` when waiting for a game event, popup, or color change.",
     "- If the user pointed at the screen (anchor provided) and said 'this/here/that', act on that anchor.",
@@ -52,6 +59,9 @@ export function formatTurnUserText(params: {
     `Goal: ${params.goal}`,
     `Frame: ${params.ctx.width}x${params.ctx.height} px`,
   ];
+  if (params.ctx.environmentHint) {
+    lines.push(`Environment: ${params.ctx.environmentHint}`);
+  }
   if (params.anchor) {
     lines.push(`User pointer anchor: (${Math.round(params.anchor.x)}, ${Math.round(params.anchor.y)})`);
   }

@@ -220,6 +220,23 @@
       "doc_url": "https://aiiwq1ptd3e.feishu.cn/wiki/W3U4wPsLNizJGikiQBpca1kUnmb",
       "doc_id": "",
       "node_token": "W3U4wPsLNizJGikiQBpca1kUnmb"
+    },
+    {
+      "id": "OSD-09",
+      "title": "修复实机指令失效：本机聚焦快捷键探测、软暂停/过期恢复与驱动键鼠加固",
+      "category": "核心调度与模型",
+      "priority": "P0·架构前置",
+      "stage": "阶段二·核心能力",
+      "ai_hours": 1.0,
+      "ai_range": "0.8-1.5h",
+      "human_hours": 0.5,
+      "accept": "支持 open_app/open_url 系统级打开（不再靠猜快捷键）；自动探测 macOS 实际聚焦快捷键注入提示；无坐标键盘动作不被误判过期、有坐标过期自动重看；软暂停等待恢复不再直接中止任务；驱动检查辅助功能权限并返回 PERMISSION_DENIED；补齐全链路 JSONL 诊断日志",
+      "code_doc": "apps/desktop/src/system-actions.ts, apps/desktop/src/main.ts, packages/core/src/session.ts, packages/core/src/safety.ts, packages/core/src/commands.ts, driver/src/platform/macos.rs, docs/PROTOCOL.md",
+      "guid": "87f41ef2-0c06-45f6-a6cd-c8a5d17e587c",
+      "url": "https://applink.feishu.cn/client/todo/detail?guid=87f41ef2-0c06-45f6-a6cd-c8a5d17e587c&suite_entity_num=t100010",
+      "doc_url": "https://aiiwq1ptd3e.feishu.cn/wiki/Eg9FwMK0HihzHpkRGHccBXeFnch",
+      "doc_id": "",
+      "node_token": "Eg9FwMK0HihzHpkRGHccBXeFnch"
     }
   ],
   "grid_view_id": "vewUVjjmQc"

@@ -143,7 +143,9 @@ export class FrameHistory {
     if (nowMs - base.tsMs <= this.staleMs) return false;
     const later = this.entries.filter((e) => e.seq > baseSeq);
     if (later.length === 0) return false;
-    if (!point) return later.some((e) => e.changedRect === null || (e.changedRect.w > 0 && e.changedRect.h > 0));
+    // Actions without a target coordinate (e.g. keyboard shortcuts, typing, relative moves)
+    // must not be discarded just because an unrelated pixel (clock/cursor/loader) changed.
+    if (!point) return false;
     for (const e of later) {
       const r = e.changedRect;
       if (r === null) return true;

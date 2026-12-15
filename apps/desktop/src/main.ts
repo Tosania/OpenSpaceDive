@@ -18,6 +18,7 @@ import {
 import { loadConfig } from "./config.js";
 import { DriverProcess } from "./driver-process.js";
 import { FrameReader } from "./frame-reader.js";
+import { detectEnvironmentHint, openAppViaOs, openUrlViaOs } from "./system-actions.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "..", "..", "..");
@@ -233,6 +234,8 @@ async function bootRuntime(): Promise<void> {
         const w = Number(event.data.width ?? 0);
         const h = Number(event.data.height ?? 0);
         if (w > 0 && h > 0) lastFrameSize = { width: w, height: h };
+      } else {
+        appendTrace({ kind: "driver_event", event: event.event, data: event.data, tsMs: Date.now() });
       }
       if (event.event === "user_yield") {
         // Driver coordinates are in OS input space; convert back to overlay logical points.
@@ -267,6 +270,8 @@ async function bootRuntime(): Promise<void> {
       })
     : null;
 
+  const environmentHint = detectEnvironmentHint();
+  let lastLoggedStatus = "";
   session = new SessionActor(
     new ScaledDriverClient(driver),
     model,
@@ -276,12 +281,22 @@ async function bootRuntime(): Promise<void> {
       return f ?? null;
     },
     {
-      onStatus: (status) => sendHud("osd:status", status),
+      onStatus: (status) => {
+        sendHud("osd:status", status);
+        const key = `${status.epoch}|${status.phase}|${status.label}`;
+        if (key !== lastLoggedStatus) {
+          lastLoggedStatus = key;
+          appendTrace({ kind: "status", ...status, tsMs: Date.now() });
+        }
+      },
       onOverlay: (cue) => sendHud("osd:overlay", scaleCue(cue)),
       onConfirmationRequired: (item) => sendHud("osd:confirm-required", item),
       onConfirmationResolved: (id, approved, reason) =>
         sendHud("osd:confirm-resolved", { id, approved, reason }),
-      onSay: (text) => sendHud("osd:say", { text }),
+      onSay: (text) => {
+        appendTrace({ kind: "say", text: redactSecrets(text), tsMs: Date.now() });
+        sendHud("osd:say", { text });
+      },
       onDuckTts: (duck) => sendHud("osd:tts-duck", { duck }),
       onCancelTts: () => {
         qwen?.cancelResponse();
@@ -289,7 +304,23 @@ async function bootRuntime(): Promise<void> {
       },
       onHandEvent: (summary) => qwen?.notifyHandEvent(summary),
       onTrace: (trace) => appendTrace(trace),
-      onError: (message) => sendHud("osd:say", { text: message, error: true }),
+      onError: (message) => {
+        appendTrace({ kind: "error", message: redactSecrets(message), tsMs: Date.now() });
+        sendHud("osd:say", { text: message, error: true });
+      },
+    },
+    {
+      environmentHint,
+      openApp: async (name) => {
+        const res = await openAppViaOs(name);
+        appendTrace({ kind: "system_action", op: "open_app", name, ...res, tsMs: Date.now() });
+        return res;
+      },
+      openUrl: async (url) => {
+        const res = await openUrlViaOs(url);
+        appendTrace({ kind: "system_action", op: "open_url", url, ...res, tsMs: Date.now() });
+        return res;
+      },
     },
   );
 
@@ -303,24 +334,30 @@ async function bootRuntime(): Promise<void> {
           new WebSocket(url, { headers }) as unknown as WebSocketLike,
       },
       {
-        onStateChange: (state) => sendHud("osd:voice-state", { state }),
+        onStateChange: (state) => {
+          appendTrace({ kind: "voice_state", state, tsMs: Date.now() });
+          sendHud("osd:voice-state", { state });
+        },
         onSpeechStarted: () => {
+          // Duck TTS immediately; let local VAD drive onSpeechFrame and Qwen partials/finals
+          // drive semantic pause/cancel/revise so the two timers do not fight each other.
           sendHud("osd:tts-duck", { duck: true });
-          void session?.onSpeechFrame(true);
         },
-        onSpeechStopped: () => {
-          void session?.onSpeechFrame(false);
-        },
+        onSpeechStopped: () => {},
         onPartialTranscript: (text) => {
           sendHud("osd:transcript", { text, final: false });
           void session?.onPartialTranscript(text);
         },
         onFinalTranscript: (text) => {
+          appendTrace({ kind: "transcript", final: true, text, tsMs: Date.now() });
           sendHud("osd:transcript", { text, final: true });
           void session?.onFinalTranscript(text);
         },
         onAudioDelta: (pcm16Base64) => sendHud("osd:tts-audio", { pcm16Base64 }),
-        onError: (message) => sendHud("osd:say", { text: message, error: true }),
+        onError: (message) => {
+          appendTrace({ kind: "voice_error", message: redactSecrets(message), tsMs: Date.now() });
+          sendHud("osd:say", { text: message, error: true });
+        },
       },
     );
   }
@@ -354,6 +391,17 @@ async function bootRuntime(): Promise<void> {
       backend: res.backend ?? "unknown",
     });
     const perms = await checkPermissions();
+    appendTrace({
+      kind: "boot",
+      realInput: cfg.realInput,
+      captureStarted,
+      backend: res.backend ?? "unknown",
+      hasDeepSeek: Boolean(cfg.deepseekApiKey),
+      hasQwen: Boolean(cfg.dashscopeApiKey),
+      perms,
+      environmentHint,
+      tsMs: Date.now(),
+    });
     sendHud("osd:permissions", perms);
     sendHud("osd:status", {
       phase: "idle",
@@ -449,7 +497,9 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle("osd:submit-goal", async (_ev, goal: string) => {
-    void session?.submitGoal(String(goal ?? ""));
+    const text = String(goal ?? "");
+    appendTrace({ kind: "goal", source: "text", text, tsMs: Date.now() });
+    void session?.submitGoal(text);
   });
 
   ipcMain.handle("osd:resume", async () => {
@@ -485,6 +535,7 @@ app.whenReady().then(() => {
 
   ipcMain.handle("osd:check-permissions", async () => {
     const perms = await checkPermissions();
+    appendTrace({ kind: "permissions", source: "check", perms, tsMs: Date.now() });
     sendHud("osd:permissions", perms);
     return perms;
   });
@@ -507,6 +558,7 @@ app.whenReady().then(() => {
       }
     }
     const perms = await checkPermissions();
+    appendTrace({ kind: "permissions", source: `request:${kind}`, perms, tsMs: Date.now() });
     sendHud("osd:permissions", perms);
     return perms;
   });

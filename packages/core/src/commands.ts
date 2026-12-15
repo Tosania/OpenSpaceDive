@@ -18,6 +18,8 @@ export type ParsedCommand =
       raw: string;
     }
   | { kind: "point"; x: number; y: number; label?: string; raw: string }
+  | { kind: "open_app"; name: string; raw: string }
+  | { kind: "open_url"; url: string; raw: string }
   | { kind: "wait"; ms: number; raw: string }
   | { kind: "say"; text: string; raw: string }
   | { kind: "done"; summary: string; raw: string };
@@ -361,6 +363,18 @@ export function parseCommandLine(line: string): CommandParseResult | null {
         onHit = { kind: "key_tap", code, hold_ms: DEFAULT_HOLD_MS };
       }
       return { ok: true, command: { kind: "watch", roi, predicate, ttlMs, onHit, raw } };
+    }
+    case "open_app": {
+      const name = tokens[1]?.trim();
+      if (!name) return { ok: false, raw, reason: 'open_app requires "AppName"' };
+      return { ok: true, command: { kind: "open_app", name, raw } };
+    }
+    case "open_url": {
+      const url = tokens[1]?.trim();
+      if (!url || !/^https?:\/\/\S+$/i.test(url)) {
+        return { ok: false, raw, reason: 'open_url requires an http(s):// URL' };
+      }
+      return { ok: true, command: { kind: "open_url", url, raw } };
     }
     case "wait": {
       const ms = parseIntArg(tokens[1]);

@@ -132,7 +132,11 @@ export class GuardedDispatcher {
       }
     }
 
-    await this.driver.act(params.epoch, params.action);
+    const resp = await this.driver.act(params.epoch, params.action);
+    if (!resp.ok) {
+      const reason = resp.error ? `${resp.error.code}: ${resp.error.message}` : "driver rejected action";
+      return { status: "blocked", reason };
+    }
     return { status: "executed" };
   }
 }

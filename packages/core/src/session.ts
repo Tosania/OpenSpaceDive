@@ -54,10 +54,19 @@ export interface SessionListener {
   onError?: (message: string) => void;
 }
 
+export interface SystemActionResult {
+  ok: boolean;
+  message: string;
+}
+
 export interface SessionOptions {
   maxTurnsPerGoal?: number;
   settleDelayMs?: number;
   confirmationTtlMs?: number;
+  softPauseWaitMs?: number;
+  environmentHint?: string;
+  openApp?: (name: string) => Promise<SystemActionResult>;
+  openUrl?: (url: string) => Promise<SystemActionResult>;
   nowMs?: () => number;
   sleepMs?: (ms: number) => Promise<void>;
 }
@@ -86,6 +95,10 @@ export class SessionActor {
   private readonly maxTurns: number;
   private readonly settleDelayMs: number;
   private readonly confirmationTtlMs: number;
+  private readonly softPauseWaitMs: number;
+  private readonly environmentHint: string | undefined;
+  private readonly openAppFn: ((name: string) => Promise<SystemActionResult>) | undefined;
+  private readonly openUrlFn: ((url: string) => Promise<SystemActionResult>) | undefined;
   private readonly nowMs: () => number;
   private readonly sleepMs: (ms: number) => Promise<void>;
 
@@ -114,6 +127,10 @@ export class SessionActor {
     this.maxTurns = options.maxTurnsPerGoal ?? 24;
     this.settleDelayMs = options.settleDelayMs ?? 120;
     this.confirmationTtlMs = options.confirmationTtlMs ?? 30000;
+    this.softPauseWaitMs = options.softPauseWaitMs ?? 3000;
+    this.environmentHint = options.environmentHint;
+    this.openAppFn = options.openApp;
+    this.openUrlFn = options.openUrl;
     this.nowMs = options.nowMs ?? (() => Date.now());
     this.sleepMs = options.sleepMs ?? defaultSleep;
   }
@@ -363,10 +380,27 @@ export class SessionActor {
     }
   }
 
+  private async waitWhileSoftPaused(epoch: number): Promise<boolean> {
+    const start = this.nowMs();
+    const stepMs = 40;
+    const maxPolls = Math.max(1, Math.ceil(this.softPauseWaitMs / stepMs));
+    for (let i = 0; i < maxPolls; i++) {
+      const snap = this.interruption.snapshot();
+      if (snap.epoch !== epoch) return false;
+      if (snap.phase === "active") return true;
+      if (snap.phase !== "soft_paused") return false;
+      if (this.nowMs() - start >= this.softPauseWaitMs) return false;
+      await this.sleepMs(stepMs);
+    }
+    const finalSnap = this.interruption.snapshot();
+    return finalSnap.epoch === epoch && finalSnap.phase === "active";
+  }
+
   private async runLoop(epoch: number, initialNote?: string): Promise<void> {
     let note = initialNote;
+    let consecutiveStale = 0;
     for (let turn = 0; turn < this.maxTurns; turn++) {
-      if (this.interruption.snapshot().epoch !== epoch) return;
+      if (!(await this.waitWhileSoftPaused(epoch))) return;
       if (!this.model) return;
 
       const tracker = new TimingTracker();
@@ -383,7 +417,11 @@ export class SessionActor {
       const useAnchor = DEICTIC_RE.test(this.currentGoal) ? this.userAnchor : null;
       const userText = formatTurnUserText({
         goal: this.currentGoal,
-        ctx: { width: frame.width, height: frame.height },
+        ctx: {
+          width: frame.width,
+          height: frame.height,
+          ...(this.environmentHint ? { environmentHint: this.environmentHint } : {}),
+        },
         history: this.history,
         anchor: useAnchor,
         note,
@@ -396,13 +434,14 @@ export class SessionActor {
       let sawDone = false;
       let sawWatch = false;
       let sawAction = false;
+      let shouldReobserve = false;
       let firstToken = false;
 
       this.emitStatus("thinking", "正在看图思考…");
       tracker.mark("req_sent", this.nowMs());
 
       try {
-        for await (const chunk of this.model.streamTurn(
+        streamLoop: for await (const chunk of this.model.streamTurn(
           { systemPrompt: buildSystemPrompt(), userText, jpegBase64: frame.jpegBase64 },
           ac.signal,
         )) {
@@ -412,31 +451,64 @@ export class SessionActor {
             tracker.mark("req_ack", this.nowMs());
           }
           for (const res of parser.push(chunk)) {
-            if (!res.ok) continue;
+            if (!res.ok) {
+              this.recordTrace(epoch, res.raw, "blocked", `parse_error: ${res.reason}`, tracker);
+              continue;
+            }
             const flow = await this.executeParsed(res.command, epoch, frame.seq, tracker);
             if (flow === "abort") return;
+            if (flow === "reobserve") {
+              shouldReobserve = true;
+              ac.abort();
+              break streamLoop;
+            }
             if (flow === "done") sawDone = true;
             if (flow === "watch") sawWatch = true;
             if (flow === "action") sawAction = true;
           }
         }
-        for (const res of parser.flush()) {
-          if (!res.ok) continue;
-          const flow = await this.executeParsed(res.command, epoch, frame.seq, tracker);
-          if (flow === "abort") return;
-          if (flow === "done") sawDone = true;
-          if (flow === "watch") sawWatch = true;
-          if (flow === "action") sawAction = true;
+        if (!shouldReobserve) {
+          for (const res of parser.flush()) {
+            if (!res.ok) {
+              this.recordTrace(epoch, res.raw, "blocked", `parse_error: ${res.reason}`, tracker);
+              continue;
+            }
+            const flow = await this.executeParsed(res.command, epoch, frame.seq, tracker);
+            if (flow === "abort") return;
+            if (flow === "reobserve") {
+              shouldReobserve = true;
+              break;
+            }
+            if (flow === "done") sawDone = true;
+            if (flow === "watch") sawWatch = true;
+            if (flow === "action") sawAction = true;
+          }
         }
       } catch (err) {
-        if (ac.signal.aborted || this.interruption.snapshot().epoch !== epoch) return;
-        const msg = redactSecrets(err instanceof Error ? err.message : String(err));
-        this.listener.onError?.(msg);
-        this.emitStatus("idle", `模型调用失败: ${msg.slice(0, 32)}`);
-        return;
+        if (shouldReobserve) {
+          // Intentionally aborted current turn to inspect a fresh frame after a stale coordinate.
+        } else if (ac.signal.aborted || this.interruption.snapshot().epoch !== epoch) {
+          return;
+        } else {
+          const msg = redactSecrets(err instanceof Error ? err.message : String(err));
+          this.listener.onError?.(msg);
+          this.emitStatus("idle", `模型调用失败: ${msg.slice(0, 32)}`);
+          return;
+        }
       } finally {
         if (this.activeAbort === ac) this.activeAbort = null;
       }
+
+      if (shouldReobserve) {
+        consecutiveStale += 1;
+        if (consecutiveStale > 3) {
+          this.emitStatus("idle", "画面持续变化，已暂停等待确认");
+          return;
+        }
+        note = "Previous target region changed before clicking; re-observe the fresh frame.";
+        continue;
+      }
+      consecutiveStale = 0;
 
       if (sawDone || sawWatch || !sawAction) return;
       if (this.settleDelayMs > 0) {
@@ -452,7 +524,7 @@ export class SessionActor {
     epoch: number,
     baseFrameSeq: number,
     tracker: TimingTracker,
-  ): Promise<"continue" | "action" | "done" | "watch" | "abort"> {
+  ): Promise<"continue" | "action" | "done" | "watch" | "reobserve" | "abort"> {
     if (this.interruption.snapshot().epoch !== epoch) return "abort";
     tracker.mark("line_ready", this.nowMs());
 
@@ -465,6 +537,33 @@ export class SessionActor {
         this.listener.onOverlay?.({ kind: "candidate", x: cmd.x, y: cmd.y, label: cmd.label });
         this.history.push(cmd.raw);
         return "continue";
+      case "open_app":
+      case "open_url": {
+        if (!(await this.waitWhileSoftPaused(epoch))) {
+          const snap = this.interruption.snapshot();
+          this.recordTrace(epoch, cmd.raw, "blocked", `gate phase is ${snap.phase}`, tracker);
+          return "abort";
+        }
+        const isApp = cmd.kind === "open_app";
+        const fn = isApp ? this.openAppFn : this.openUrlFn;
+        if (!fn) {
+          this.history.push(`${cmd.raw} -> FAILED: unsupported in this host`);
+          this.recordTrace(epoch, cmd.raw, "blocked", "system action unsupported", tracker);
+          return "continue";
+        }
+        this.emitStatus("active", isApp ? `正在打开：${cmd.name.slice(0, 20)}` : "正在打开网页…");
+        const res = await fn(isApp ? cmd.name : cmd.url);
+        tracker.mark("act_done", this.nowMs());
+        if (res.ok) {
+          this.history.push(`${cmd.raw} -> OK: ${res.message}`);
+          this.recordTrace(epoch, cmd.raw, "ok", undefined, tracker);
+          await this.sleepMs(400);
+          return this.interruption.snapshot().epoch === epoch ? "action" : "abort";
+        }
+        this.history.push(`${cmd.raw} -> FAILED: ${res.message}`);
+        this.recordTrace(epoch, cmd.raw, "blocked", res.message, tracker);
+        return "action";
+      }
       case "wait":
         await this.sleepMs(cmd.ms);
         return this.interruption.snapshot().epoch === epoch ? "continue" : "abort";
@@ -490,6 +589,11 @@ export class SessionActor {
         return "watch";
       }
       case "action": {
+        if (!(await this.waitWhileSoftPaused(epoch))) {
+          const snap = this.interruption.snapshot();
+          this.recordTrace(epoch, cmd.raw, "blocked", `gate phase is ${snap.phase}`, tracker);
+          return "abort";
+        }
         if (cmd.target) {
           this.listener.onOverlay?.({ kind: "confirmed", x: cmd.target.x, y: cmd.target.y });
         }
@@ -543,9 +647,16 @@ export class SessionActor {
         if (outcome.status === "stale") {
           this.history.push(`stale: ${cmd.raw}`);
           this.recordTrace(epoch, cmd.raw, "stale", outcome.reason, tracker);
-          return "abort";
+          return "reobserve";
         }
 
+        if (outcome.reason.startsWith("PERMISSION_DENIED")) {
+          this.listener.onError?.("缺少辅助功能权限，系统拦截了键鼠操作，请点「权限」开启后重试");
+          this.emitStatus("idle", "缺少辅助功能权限");
+        } else if (outcome.reason.startsWith("ELEVATION_REQUIRED")) {
+          this.listener.onError?.("当前窗口权限更高，需要以管理员权限运行驱动");
+          this.emitStatus("idle", "需要管理员权限");
+        }
         this.history.push(`${outcome.status}: ${cmd.raw} (${outcome.reason})`);
         this.recordTrace(epoch, cmd.raw, "blocked", outcome.reason, tracker);
         return outcome.status === "denied" ? "continue" : "abort";

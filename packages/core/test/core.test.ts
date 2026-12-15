@@ -91,9 +91,33 @@ test("FrameHistory only invalidates when change touches 48 px radius after 1500 
   // Heartbeat with no change
   history.record({ seq: 3, tsMs: 2500, changedRect: { x: 0, y: 0, w: 0, h: 0 } });
   assert.equal(history.isStale(1, 2600, { x: 500, y: 400 }), false);
+  // Keyboard action with no target coordinate is not stale due to unrelated screen changes.
+  assert.equal(history.isStale(1, 2600, undefined), false);
   // Popup hits near (520, 410)
   history.record({ seq: 4, tsMs: 2700, changedRect: { x: 520, y: 410, w: 100, h: 60 } });
   assert.equal(history.isStale(1, 2800, { x: 500, y: 400 }), true);
+});
+
+test("GuardedDispatcher surfaces driver PERMISSION_DENIED errors instead of reporting executed", async () => {
+  const driver = new RecordingDriver();
+  driver.act = async () => ({
+    type: "response",
+    id: 1,
+    ok: false,
+    error: { code: "PERMISSION_DENIED", message: "no accessibility" },
+  });
+  const interruption = new InterruptionController();
+  const epoch = interruption.startTask();
+  const dispatcher = new GuardedDispatcher(driver, interruption, new FrameHistory(), new ConfirmationGate());
+  const out = await dispatcher.dispatch({
+    epoch,
+    action: { kind: "key_tap", code: "Enter", hold_ms: 50 },
+    nowMs: 100,
+  });
+  assert.equal(out.status, "blocked");
+  if (out.status === "blocked") {
+    assert.ok(out.reason.startsWith("PERMISSION_DENIED"));
+  }
 });
 
 test("Fault injection: old model action arriving after speech onset and before final transcript is blocked", async () => {

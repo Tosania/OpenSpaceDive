@@ -176,13 +176,23 @@ permClose.addEventListener("click", () => {
 
 api.onPermissions((perms) => renderPermissions(perms));
 
+let lastLevelPaint = 0;
+let lastLevelScale = 1;
 const audio = new VoiceAudioEngine({
   onLevel: (level) => {
     if (!micEnabled) {
-      dot.style.transform = "";
+      if (lastLevelScale !== 1) {
+        lastLevelScale = 1;
+        dot.style.transform = "";
+      }
       return;
     }
+    const now = performance.now();
+    if (now - lastLevelPaint < 66) return;
     const scale = 1 + level * 0.7;
+    if (Math.abs(scale - lastLevelScale) < 0.03) return;
+    lastLevelPaint = now;
+    lastLevelScale = scale;
     dot.style.transform = `scale(${scale.toFixed(2)})`;
   },
   onVad: (active) => {

@@ -221,3 +221,106 @@ test("QwenRealtimeClient stays audio-only and handles transcripts, cancel, and h
   assert.deepEqual(events, ["speech_start", "partial:改发", "partial:改发给", "final:改发给李四", "audio:BBBB"]);
   client.disconnect();
 });
+
+test("parseCommandLine supports open_app and restricts open_url to http(s)", () => {
+  const app = parseCommandLine('open_app "Safari"');
+  assert.ok(app && app.ok && app.command.kind === "open_app" && app.command.name === "Safari");
+  const okUrl = parseCommandLine('open_url "https://ys.mihoyo.com/cloud"');
+  assert.ok(okUrl && okUrl.ok && okUrl.command.kind === "open_url");
+  const badUrl = parseCommandLine('open_url "file:///etc/passwd"');
+  assert.ok(badUrl && !badUrl.ok);
+});
+
+test("SessionActor waits out transient soft_paused and recovers on backchannel", async () => {
+  const driver = new RecordingDriver();
+  let calls = 0;
+  let now = 1000;
+  let session!: SessionActor;
+
+  const model: VisionModelProvider = {
+    name: "fake-soft-pause",
+    async *streamTurn() {
+      calls++;
+      if (calls === 1) {
+        // Trigger soft_paused right before the action arrives.
+        await session.onSpeechFrame(true);
+        now += 100;
+        await session.onSpeechFrame(true);
+        yield 'press Return\ndone "ok"\n';
+      }
+    },
+  };
+
+  session = new SessionActor(
+    driver,
+    model,
+    async () => ({ seq: 2, width: 1280, height: 720, jpegBase64: "AAAA", tsMs: now }),
+    {},
+    {
+      nowMs: () => now,
+      sleepMs: async (ms) => {
+        now += ms;
+        if (session.interruption.snapshot().phase === "soft_paused" && now >= 1180) {
+          await session.onPartialTranscript("嗯");
+        }
+      },
+      softPauseWaitMs: 1000,
+    },
+  );
+
+  await session.submitGoal("按回车");
+  assert.equal(driver.calls.filter((c) => c.method === "act").length, 1);
+});
+
+test("SessionActor re-observes on stale click and runs open_app/open_url fallback", async () => {
+  const driver = new RecordingDriver();
+  const openedApps: string[] = [];
+  const openedUrls: string[] = [];
+  let now = 1000;
+  let turn = 0;
+  let session!: SessionActor;
+
+  const model: VisionModelProvider = {
+    name: "fake-stale-and-open",
+    async *streamTurn() {
+      turn++;
+      if (turn === 1) {
+        // Record base frame 2, then simulate a late change near (100, 100) after 2000 ms.
+        session.frames.record({ seq: 2, tsMs: now, changedRect: null });
+        now += 2000;
+        session.frames.record({ seq: 4, tsMs: now, changedRect: { x: 90, y: 90, w: 30, h: 30 } });
+        yield "click 100 100\n";
+      } else if (turn === 2) {
+        yield 'open_app "云原神"\n';
+      } else if (turn === 3) {
+        yield 'open_url "https://ys.mihoyo.com/cloud"\ndone "opened"\n';
+      }
+    },
+  };
+
+  session = new SessionActor(
+    driver,
+    model,
+    async () => ({ seq: (turn + 1) * 2, width: 1280, height: 720, jpegBase64: "AAAA", tsMs: now }),
+    {},
+    {
+      nowMs: () => now,
+      sleepMs: async (ms) => {
+        now += ms;
+      },
+      openApp: async (name) => {
+        openedApps.push(name);
+        return { ok: false, message: "app not installed: 云原神" };
+      },
+      openUrl: async (url) => {
+        openedUrls.push(url);
+        return { ok: true, message: "opened ys.mihoyo.com" };
+      },
+    },
+  );
+
+  await session.submitGoal("打开云原神");
+  assert.equal(driver.calls.filter((c) => c.method === "act").length, 0);
+  assert.deepEqual(openedApps, ["云原神"]);
+  assert.deepEqual(openedUrls, ["https://ys.mihoyo.com/cloud"]);
+});

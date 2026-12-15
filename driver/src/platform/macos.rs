@@ -64,6 +64,16 @@ const K_CG_EVENT_FLAG_MASK_CONTROL: u64 = 0x0004_0000;
 const K_CG_EVENT_FLAG_MASK_ALTERNATE: u64 = 0x0008_0000;
 const K_CG_EVENT_FLAG_MASK_COMMAND: u64 = 0x0010_0000;
 
+// Device-side modifier bits matching native CGEventCreateKeyboardEvent flags.
+const NX_DEVICE_LCTRL: u64 = 0x0000_0001;
+const NX_DEVICE_LSHIFT: u64 = 0x0000_0002;
+const NX_DEVICE_RSHIFT: u64 = 0x0000_0004;
+const NX_DEVICE_LCMD: u64 = 0x0000_0008;
+const NX_DEVICE_RCMD: u64 = 0x0000_0010;
+const NX_DEVICE_LALT: u64 = 0x0000_0020;
+const NX_DEVICE_RALT: u64 = 0x0000_0040;
+const NX_DEVICE_RCTRL: u64 = 0x0000_2000;
+
 const KVK_ANSI_PERIOD: i64 = 0x2F;
 
 type CGEventTapCallBack = unsafe extern "C" fn(
@@ -165,14 +175,35 @@ extern "C" {
     fn osd_macos_capture_stop(handle: *mut c_void);
 }
 
-fn modifier_flag(code: &str) -> u64 {
+fn modifier_device_bit(code: &str) -> u64 {
     match code {
-        "ShiftLeft" | "ShiftRight" => K_CG_EVENT_FLAG_MASK_SHIFT,
-        "ControlLeft" | "ControlRight" => K_CG_EVENT_FLAG_MASK_CONTROL,
-        "AltLeft" | "AltRight" => K_CG_EVENT_FLAG_MASK_ALTERNATE,
-        "MetaLeft" | "MetaRight" => K_CG_EVENT_FLAG_MASK_COMMAND,
+        "ShiftLeft" => NX_DEVICE_LSHIFT,
+        "ShiftRight" => NX_DEVICE_RSHIFT,
+        "ControlLeft" => NX_DEVICE_LCTRL,
+        "ControlRight" => NX_DEVICE_RCTRL,
+        "AltLeft" => NX_DEVICE_LALT,
+        "AltRight" => NX_DEVICE_RALT,
+        "MetaLeft" => NX_DEVICE_LCMD,
+        "MetaRight" => NX_DEVICE_RCMD,
         _ => 0,
     }
+}
+
+fn expand_modifier_flags(dev_bits: u64) -> u64 {
+    let mut flags = dev_bits;
+    if (dev_bits & (NX_DEVICE_LSHIFT | NX_DEVICE_RSHIFT)) != 0 {
+        flags |= K_CG_EVENT_FLAG_MASK_SHIFT;
+    }
+    if (dev_bits & (NX_DEVICE_LCTRL | NX_DEVICE_RCTRL)) != 0 {
+        flags |= K_CG_EVENT_FLAG_MASK_CONTROL;
+    }
+    if (dev_bits & (NX_DEVICE_LALT | NX_DEVICE_RALT)) != 0 {
+        flags |= K_CG_EVENT_FLAG_MASK_ALTERNATE;
+    }
+    if (dev_bits & (NX_DEVICE_LCMD | NX_DEVICE_RCMD)) != 0 {
+        flags |= K_CG_EVENT_FLAG_MASK_COMMAND;
+    }
+    flags
 }
 
 fn button_specs(b: MouseButton) -> (u32, u32, u32, u32) {
@@ -354,11 +385,22 @@ impl MacosBackend {
     }
 
     fn post_tagged(&self, ev: CGEventRef) -> Result<(), BackendError> {
+        let flags = expand_modifier_flags(self.mod_flags.load(Ordering::Relaxed));
+        self.post_tagged_with_flags(ev, flags)
+    }
+
+    fn post_tagged_with_flags(&self, ev: CGEventRef, flags: u64) -> Result<(), BackendError> {
         if ev.is_null() {
             return Err(BackendError::new("BACKEND_ERROR", "failed to create CGEvent"));
         }
         unsafe {
-            let flags = self.mod_flags.load(Ordering::Relaxed);
+            if !CGPreflightPostEventAccess() {
+                CFRelease(ev);
+                return Err(BackendError::new(
+                    "PERMISSION_DENIED",
+                    "macOS Accessibility permission is not granted (System Settings -> Privacy & Security -> Accessibility)",
+                ));
+            }
             CGEventSetFlags(ev, flags);
             CGEventSetIntegerValueField(ev, K_CG_EVENT_SOURCE_USER_DATA, self.tag as i64);
             CGEventPost(K_CG_HID_EVENT_TAP, ev);
@@ -715,7 +757,7 @@ impl PlatformBackend for MacosBackend {
         let vk = to_macos_vk(code).ok_or_else(|| {
             BackendError::new("INVALID_PARAMS", format!("unmapped macOS key: {code}"))
         })?;
-        let mf = modifier_flag(code);
+        let mf = modifier_device_bit(code);
         if mf != 0 {
             self.mod_flags.fetch_or(mf, Ordering::Relaxed);
         }
@@ -729,7 +771,7 @@ impl PlatformBackend for MacosBackend {
         let vk = to_macos_vk(code).ok_or_else(|| {
             BackendError::new("INVALID_PARAMS", format!("unmapped macOS key: {code}"))
         })?;
-        let mf = modifier_flag(code);
+        let mf = modifier_device_bit(code);
         if mf != 0 {
             self.mod_flags.fetch_and(!mf, Ordering::Relaxed);
         }
@@ -740,20 +782,27 @@ impl PlatformBackend for MacosBackend {
     }
 
     fn type_text(&self, text: &str) -> Result<(), BackendError> {
-        let utf16: Vec<u16> = text.encode_utf16().collect();
-        for chunk in utf16.chunks(20) {
+        // Post one Unicode scalar at a time with cleared modifier flags and a brief pause;
+        // Spotlight and Electron inputs frequently drop or truncate multi-character CJK chunks.
+        let total = text.chars().count();
+        let mut buf = [0u16; 2];
+        for (idx, ch) in text.chars().enumerate() {
+            let encoded = ch.encode_utf16(&mut buf);
             self.with_source(|src| {
                 for down in [true, false] {
                     let ev = unsafe { CGEventCreateKeyboardEvent(src, 0, down) };
                     if !ev.is_null() {
                         unsafe {
-                            CGEventKeyboardSetUnicodeString(ev, chunk.len(), chunk.as_ptr());
+                            CGEventKeyboardSetUnicodeString(ev, encoded.len(), encoded.as_ptr());
                         }
                     }
-                    self.post_tagged(ev)?;
+                    self.post_tagged_with_flags(ev, 0)?;
                 }
                 Ok(())
             })?;
+            if idx + 1 < total {
+                thread::sleep(std::time::Duration::from_millis(4));
+            }
         }
         Ok(())
     }
