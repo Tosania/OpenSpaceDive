@@ -35,7 +35,7 @@ const K_CG_HID_EVENT_TAP: u32 = 0;
 const K_CG_HEAD_INSERT_EVENT_TAP: u32 = 0;
 const K_CG_EVENT_TAP_OPTION_LISTEN_ONLY: u32 = 1;
 const K_CG_EVENT_SOURCE_STATE_PRIVATE: i32 = -1;
-const K_CG_SCROLL_EVENT_UNIT_LINE: u32 = 1;
+const K_CG_SCROLL_EVENT_UNIT_PIXEL: u32 = 0;
 
 const K_CG_MOUSE_EVENT_CLICK_STATE: u32 = 1;
 const K_CG_MOUSE_EVENT_DELTA_X: u32 = 4;
@@ -358,8 +358,19 @@ unsafe extern "C" fn capture_trampoline(
     cb(slice, width, height, stride, true, ts_us);
 }
 
+fn is_natural_scroll_enabled() -> bool {
+    std::process::Command::new("defaults")
+        .args(["read", "-g", "com.apple.swipescrolldirection"])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim() != "0")
+        .unwrap_or(true)
+}
+
 pub struct MacosBackend {
     tag: u64,
+    natural_scroll: bool,
     last_point: Mutex<Option<CGPoint>>,
     mod_flags: AtomicU64,
     hook_active: Arc<AtomicBool>,
@@ -371,6 +382,7 @@ impl MacosBackend {
         unsafe { osd_macos_disable_app_nap() };
         Self {
             tag,
+            natural_scroll: is_natural_scroll_enabled(),
             last_point: Mutex::new(None),
             mod_flags: AtomicU64::new(0),
             hook_active: Arc::new(AtomicBool::new(false)),
@@ -764,9 +776,15 @@ impl PlatformBackend for MacosBackend {
 
     fn scroll(&self, dx: i32, dy: i32, pos: Option<(f64, f64)>) -> Result<(), BackendError> {
         let p = self.current_point(pos);
+        // Protocol contract: scroll deltas are pixels (-dy = down, +dy = up, clamped to +/-2400).
+        // kCGHIDEventTap applies macOS Natural Scrolling inversion to synthetic wheel events;
+        // negate when enabled so the protocol direction is identical regardless of user setting.
+        let sign = if self.natural_scroll { -1 } else { 1 };
+        let cx = dx.clamp(-2400, 2400) * sign;
+        let cy = dy.clamp(-2400, 2400) * sign;
         self.with_source(|src| {
             let ev = unsafe {
-                CGEventCreateScrollWheelEvent2(src, K_CG_SCROLL_EVENT_UNIT_LINE, 2, dy, dx, 0)
+                CGEventCreateScrollWheelEvent2(src, K_CG_SCROLL_EVENT_UNIT_PIXEL, 2, cy, cx, 0)
             };
             if !ev.is_null() {
                 unsafe { CGEventSetLocation(ev, p) };

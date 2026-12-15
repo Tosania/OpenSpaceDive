@@ -22,7 +22,7 @@ export function buildSystemPrompt(): string {
     "  move X Y | move_by DX DY               # hover or smooth relative camera turn (-DX=left, +DX=right, -DY=up, +DY=down)",
     "  drag X1 Y1 X2 Y2 [left|right|middle]",
     "  drag_by DX DY [left|right|middle]      # relative camera drag",
-    "  scroll DX DY [X Y]",
+    "  scroll DX DY [X Y]                     # pixels (-DY=scroll down, +DY=scroll up, -DX=left, +DX=right; typically 240-600)",
     '  type "text"                            # Unicode text input',
     "  press KEY[+KEY] [HOLD_MS]              # e.g. press f, press Space, press 2, press e, press ctrl+s",
     "  hold KEY [TTL_MS]                      # keep pressing across ticks (e.g. hold w, hold a, hold ShiftLeft)",

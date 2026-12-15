@@ -29,6 +29,7 @@ let session: SessionActor | null = null;
 let qwen: QwenRealtimeClient | null = null;
 let frameReader: FrameReader | null = null;
 let lastFrameSize = { width: 1280, height: 720 };
+let driverFrameSize = { width: 1280, height: 720 };
 let traceFilePath: string | null = null;
 
 function resolveDriverBinary(): string {
@@ -155,8 +156,16 @@ class ScaledDriverClient implements DriverClient {
     return this.inner.renewHold ? this.inner.renewHold(params) : Promise.resolve({ type: "response", id: 0, ok: true, result: { renewed: false } });
   }
   addWatch(spec: WatchSpec): Promise<DriverResponse> {
-    // watch_until operates directly on driver's frame buffer pixels (no scaling needed).
-    return this.inner.addWatch(spec);
+    // watch_until operates on driver's shm buffer (`driverFrameSize`); scale from model coords (`lastFrameSize`).
+    const sx = driverFrameSize.width / Math.max(1, lastFrameSize.width);
+    const sy = driverFrameSize.height / Math.max(1, lastFrameSize.height);
+    const roi = {
+      x: Math.max(0, Math.round(spec.roi.x * sx)),
+      y: Math.max(0, Math.round(spec.roi.y * sy)),
+      w: Math.max(1, Math.round(spec.roi.w * sx)),
+      h: Math.max(1, Math.round(spec.roi.h * sy)),
+    };
+    return this.inner.addWatch({ ...spec, roi });
   }
   cancelWatch(watchId: string): Promise<DriverResponse> {
     return this.inner.cancelWatch(watchId);
@@ -215,8 +224,11 @@ function createHudWindow(): BrowserWindow {
     },
   });
 
-  // Hide from capture on Windows (WDA_EXCLUDEFROMCAPTURE); macOS additionally excludes our PIDs in SCContentFilter.
-  win.setContentProtection(true);
+  // Hide from capture by default (WDA_EXCLUDEFROMCAPTURE on Windows; macOS also excludes our PIDs
+  // in SCContentFilter). When OSD_RECORD_OVERLAY=1 is set on macOS for recording demos, screen
+  // recorders capture the HUD while SCStream continues hiding it from the vision model.
+  const recordOverlay = process.platform === "darwin" && process.env.OSD_RECORD_OVERLAY === "1";
+  win.setContentProtection(!recordOverlay);
   win.setAlwaysOnTop(true, "screen-saver");
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   win.setIgnoreMouseEvents(true, { forward: true });
@@ -258,7 +270,21 @@ async function bootRuntime(): Promise<void> {
         if (shm) frameReader?.setShmPath(shm);
         const w = Number(event.data.width ?? 0);
         const h = Number(event.data.height ?? 0);
-        if (w > 0 && h > 0) lastFrameSize = { width: w, height: h };
+        if (w > 0 && h > 0) driverFrameSize = { width: w, height: h };
+        const cr = event.data.changed_rect as { x: number; y: number; w: number; h: number } | null | undefined;
+        if (cr && (cr.w > 0 || cr.h > 0) && (driverFrameSize.width !== lastFrameSize.width || driverFrameSize.height !== lastFrameSize.height)) {
+          const sx = lastFrameSize.width / Math.max(1, driverFrameSize.width);
+          const sy = lastFrameSize.height / Math.max(1, driverFrameSize.height);
+          const scaled = {
+            x: Math.floor(cr.x * sx),
+            y: Math.floor(cr.y * sy),
+            w: Math.max(1, Math.ceil(cr.w * sx)),
+            h: Math.max(1, Math.ceil(cr.h * sy)),
+          };
+          void session?.onDriverEvent({ ...event, data: { ...event.data, changed_rect: scaled } });
+          sendHud("osd:driver-event", event);
+          return;
+        }
       } else {
         appendTrace({ kind: "driver_event", event: event.event, data: event.data, tsMs: Date.now() });
       }
@@ -302,8 +328,10 @@ async function bootRuntime(): Promise<void> {
   session = new SessionActor(
     new ScaledDriverClient(driver),
     model,
-    async () => {
-      const f = await frameReader?.latest();
+    async (reqOpts) => {
+      const targetMaxEdge = reqOpts?.highDetail ? cfg.singleShotMaxEdge : cfg.maxEdge;
+      const targetQuality = reqOpts?.highDetail ? Math.min(82, cfg.jpegQuality + 12) : cfg.jpegQuality;
+      const f = await frameReader?.latest({ maxEdge: targetMaxEdge, jpegQuality: targetQuality });
       if (f) lastFrameSize = { width: f.width, height: f.height };
       return f ?? null;
     },
@@ -402,7 +430,7 @@ async function bootRuntime(): Promise<void> {
     if (cfg.realInput && res.capabilities?.capture && res.capabilities?.screen_recording_granted) {
       const cap = await driver.captureStart({
         fps: cfg.fps,
-        max_edge: cfg.maxEdge,
+        max_edge: Math.max(cfg.maxEdge, cfg.singleShotMaxEdge),
         exclude_pids: ownProcessIds(),
       });
       if (cap.ok) {
@@ -429,9 +457,11 @@ async function bootRuntime(): Promise<void> {
       model: cfg.deepseekModel,
       reasoningEffort: cfg.reasoningEffort ?? "default",
       maxEdge: cfg.maxEdge,
+      singleShotMaxEdge: cfg.singleShotMaxEdge,
       jpegQuality: cfg.jpegQuality,
       pipelineDepth: cfg.pipelineDepth,
       targetTickMs: cfg.targetTickMs,
+      recordOverlay: cfg.recordOverlay,
       topInset: computeHudTopInset(screen.getPrimaryDisplay()),
       hudBounds: hudWindow && !hudWindow.isDestroyed() ? hudWindow.getBounds() : null,
       hasDeepSeek: Boolean(cfg.deepseekApiKey),

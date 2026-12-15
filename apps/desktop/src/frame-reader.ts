@@ -40,7 +40,7 @@ export class FrameReader {
     }
   }
 
-  private readFromShm(): EncodedFrame | null {
+  private readFromShm(targetMaxEdge: number, targetQuality: number): EncodedFrame | null {
     if (!this.shmPath) return null;
     try {
       if (this.fd === null) {
@@ -79,17 +79,23 @@ export class FrameReader {
           }
         }
 
-        const img = nativeImage.createFromBitmap(pixels, {
+        let img = nativeImage.createFromBitmap(pixels, {
           width: hdr.width,
           height: hdr.height,
         });
-        const jpeg = img.toJPEG(this.options.jpegQuality);
-        const thumbW = Math.min(400, hdr.width);
+        const longest = Math.max(hdr.width, hdr.height);
+        if (longest > targetMaxEdge) {
+          const scale = targetMaxEdge / longest;
+          img = img.resize({ width: Math.max(2, Math.round(hdr.width * scale)), quality: "good" });
+        }
+        const outSize = img.getSize();
+        const jpeg = img.toJPEG(targetQuality);
+        const thumbW = Math.min(400, outSize.width);
         const thumb = img.resize({ width: thumbW, quality: "good" }).toJPEG(48);
         return {
           seq: Number(hdr.seq),
-          width: hdr.width,
-          height: hdr.height,
+          width: outSize.width,
+          height: outSize.height,
           jpegBase64: jpeg.toString("base64"),
           thumbBase64: thumb.toString("base64"),
           tsMs: Date.now(),
@@ -101,13 +107,13 @@ export class FrameReader {
     return null;
   }
 
-  private async readFromDesktopCapturer(): Promise<EncodedFrame | null> {
+  private async readFromDesktopCapturer(targetMaxEdge: number, targetQuality: number): Promise<EncodedFrame | null> {
     try {
       const display = screen.getPrimaryDisplay();
       const dw = display.bounds.width;
       const dh = display.bounds.height;
       const longest = Math.max(dw, dh);
-      const scale = longest > this.options.maxEdge ? this.options.maxEdge / longest : 1;
+      const scale = longest > targetMaxEdge ? targetMaxEdge / longest : 1;
       const width = Math.max(2, Math.round(dw * scale));
       const height = Math.max(2, Math.round(dh * scale));
       const sources = await desktopCapturer.getSources({
@@ -117,13 +123,16 @@ export class FrameReader {
       const src = sources[0];
       if (!src || src.thumbnail.isEmpty()) return null;
       const size = src.thumbnail.getSize();
-      const jpeg = src.thumbnail.toJPEG(this.options.jpegQuality);
+      const jpeg = src.thumbnail.toJPEG(targetQuality);
+      const thumbW = Math.min(400, size.width);
+      const thumb = src.thumbnail.resize({ width: thumbW, quality: "good" }).toJPEG(48);
       this.fallbackSeq += 2;
       return {
         seq: this.fallbackSeq,
         width: size.width,
         height: size.height,
         jpegBase64: jpeg.toString("base64"),
+        thumbBase64: thumb.toString("base64"),
         tsMs: Date.now(),
       };
     } catch {
@@ -131,9 +140,11 @@ export class FrameReader {
     }
   }
 
-  async latest(): Promise<EncodedFrame | null> {
-    const shm = this.readFromShm();
+  async latest(opts?: { maxEdge?: number; jpegQuality?: number }): Promise<EncodedFrame | null> {
+    const targetMaxEdge = opts?.maxEdge ?? this.options.maxEdge;
+    const targetQuality = opts?.jpegQuality ?? this.options.jpegQuality;
+    const shm = this.readFromShm(targetMaxEdge, targetQuality);
     if (shm) return shm;
-    return this.readFromDesktopCapturer();
+    return this.readFromDesktopCapturer(targetMaxEdge, targetQuality);
   }
 }

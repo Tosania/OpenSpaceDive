@@ -27,7 +27,12 @@ export interface EncodedFrame {
 export const DEFAULT_AUTOPILOT_GOAL =
   "观察当前屏幕并持续自主推进当前任务或游戏（如正在玩游戏就自动转视角、跑图、对话、交互、过任务、战斗；如需登录、验证码或付费请停下提示）";
 
-export type FrameProvider = () => Promise<EncodedFrame | null>;
+export interface FrameRequestOptions {
+  /** Hint that the caller prefers sharper resolution (e.g. single-shot desktop tasks with small text). */
+  highDetail?: boolean;
+}
+
+export type FrameProvider = (opts?: FrameRequestOptions) => Promise<EncodedFrame | null>;
 
 export type OverlayCue =
   | { kind: "clear" }
@@ -1073,7 +1078,7 @@ export class SessionActor {
         const tickStart = this.nowMs();
         const tracker = new TimingTracker();
         tracker.mark("frame_start", tickStart);
-        const frame = await this.frameProvider();
+        const frame = await this.frameProvider({ highDetail: !this.continuous });
         tracker.mark("frame_ready", this.nowMs());
         if (isStaleEpoch()) break;
         if (!frame) {

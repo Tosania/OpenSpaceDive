@@ -271,6 +271,23 @@
       "doc_url": "https://aiiwq1ptd3e.feishu.cn/wiki/J3bswNhR9iVsClkShhEcQN3PneE",
       "doc_id": "RrbGdS0ZdoRingxpTL1chsmtnSe",
       "node_token": "J3bswNhR9iVsClkShhEcQN3PneE"
+    },
+    {
+      "id": "OSD-12",
+      "title": "滚轮像素化、引号拆行、单次高分辨率截帧与 README 视觉美化/Demo 实录",
+      "category": "验证与发布",
+      "priority": "P1·近期目标",
+      "stage": "阶段三·集成与验收",
+      "ai_hours": 1.5,
+      "ai_range": "1-2h",
+      "human_hours": 0.5,
+      "accept": "scroll 跨平台统一为像素单位（-dy 向下/+dy 向上，±2400 限幅）并在提示词与 PROTOCOL.md 写明；StreamCommandParser 自动拆分闭合引号后粘连的已知命令动词；单次任务默认使用 1280 px 高清截帧、持续自动保持 768 px 并正确缩放 watch ROI 与 changed_rect；补齐 OSD_RECORD_OVERLAY=1 录屏开关；完成 README 开源视觉美化并录制真实 Demo 上传 GitHub",
+      "code_doc": "driver/src/platform/macos.rs, driver/src/platform/windows.rs, packages/core/src/commands.ts, packages/core/src/prompt.ts, packages/core/src/session.ts, apps/desktop/src/, docs/PROTOCOL.md, README.md, README.en.md",
+      "guid": "85468ad9-e294-40e3-a0e5-d9beaf26b176",
+      "url": "https://applink.feishu.cn/client/todo/detail?guid=85468ad9-e294-40e3-a0e5-d9beaf26b176&suite_entity_num=t100014",
+      "doc_url": "https://aiiwq1ptd3e.feishu.cn/wiki/X5HfwQ0h5iaFvWkT79vcmnSfnme",
+      "doc_id": "RZAUdIiNrogH64xNTi7cgLkvnHd",
+      "node_token": "X5HfwQ0h5iaFvWkT79vcmnSfnme"
     }
   ],
   "grid_view_id": "vewUVjjmQc"

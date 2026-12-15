@@ -49,7 +49,7 @@
 - `{ "kind": "click", "x"?: number, "y"?: number, "button": "left"|"right"|"middle", "count"?: number, "hold_ms"?: number }`
 - `{ "kind": "drag_to", "x1": number, "y1": number, "x2": number, "y2": number, "button"?: "left"|"right"|"middle", "steps"?: number, "step_ms"?: number }`
 - `{ "kind": "drag_by", "dx": number, "dy": number, "button"?: "left"|"right"|"middle" }`
-- `{ "kind": "scroll", "dx": number, "dy": number, "x"?: number, "y"?: number }`
+- `{ "kind": "scroll", "dx": number, "dy": number, "x"?: number, "y"?: number }`（单位为**像素**，范围 `[-2400, 2400]`；`dy < 0` 向下滚动、`dy > 0` 向上滚动，`dx < 0` 向左、`dx > 0` 向右；macOS 使用 `kCGScrollEventUnitPixel` 并自动补偿系统自然滚动方向，Windows 按 `120 WHEEL_DELTA ≈ 100 px` 换算）
 - `{ "kind": "mouse_down", "button": "left"|"right"|"middle", "x"?: number, "y"?: number, "ttl_ms"?: number }`
 - `{ "kind": "mouse_up", "button": "left"|"right"|"middle", "x"?: number, "y"?: number }`
 - `{ "kind": "key_tap", "code": string, "hold_ms"?: number }`

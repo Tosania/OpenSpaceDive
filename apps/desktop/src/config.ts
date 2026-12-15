@@ -14,9 +14,11 @@ export interface DesktopConfig {
   realInput: boolean;
   fps: number;
   maxEdge: number;
+  singleShotMaxEdge: number;
   jpegQuality: number;
   pipelineDepth: number;
   targetTickMs: number;
+  recordOverlay: boolean;
 }
 
 function parseDotEnv(filePath: string): Record<string, string> {
@@ -72,8 +74,10 @@ export function loadConfig(repoRoot: string, defaultRealInput = false): DesktopC
     realInput: get("OSD_REAL_INPUT", defaultRealInput ? "1" : "0") === "1",
     fps: num("OSD_FPS", 15, 1, 60),
     maxEdge: num("OSD_MAX_EDGE", 768, 544, 2560),
+    singleShotMaxEdge: num("OSD_SINGLE_SHOT_MAX_EDGE", 1280, 544, 2560),
     jpegQuality: num("OSD_JPEG_QUALITY", 60, 30, 95),
     pipelineDepth: num("OSD_PIPELINE_DEPTH", 3, 1, 4),
     targetTickMs: num("OSD_TARGET_TICK_MS", 440, 150, 2000),
+    recordOverlay: get("OSD_RECORD_OVERLAY", "0") === "1",
   };
 }

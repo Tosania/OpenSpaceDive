@@ -237,9 +237,11 @@ export function parseCommandLine(line: string): CommandParseResult | null {
       };
     }
     case "scroll": {
-      const dx = parseIntArg(tokens[1]);
-      const dy = parseIntArg(tokens[2]);
-      if (dx === null || dy === null) return { ok: false, raw, reason: "scroll requires DX DY [X Y]" };
+      const rawDx = parseIntArg(tokens[1]);
+      const rawDy = parseIntArg(tokens[2]);
+      if (rawDx === null || rawDy === null) return { ok: false, raw, reason: "scroll requires DX DY [X Y]" };
+      const dx = Math.max(-2400, Math.min(2400, rawDx));
+      const dy = Math.max(-2400, Math.min(2400, rawDy));
       const x = tokens[3] !== undefined ? parseIntArg(tokens[3]) : null;
       const y = tokens[4] !== undefined ? parseIntArg(tokens[4]) : null;
       if ((tokens[3] !== undefined && x === null) || (tokens[4] !== undefined && y === null)) {
@@ -411,6 +413,43 @@ export function parseCommandLine(line: string): CommandParseResult | null {
   }
 }
 
+const KNOWN_VERBS_RE =
+  /^(click|double|move_by|move|drag_by|drag|scroll|type|press|hold|release|keep|open_app|open_url|watch|point|wait|say|done)(?=\s|$)/i;
+
+/**
+ * Splits lines where a model omitted a newline right after a closing quote, e.g.
+ * `open_app "Finder"keep` or `type "hi"click 100 200`, while ignoring escaped quotes inside strings.
+ */
+export function splitGluedCommandLine(line: string): string[] {
+  const parts: string[] = [];
+  let segStart = 0;
+  let inQuote = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuote) {
+      if (ch === "\\" && i + 1 < line.length) {
+        i++;
+        continue;
+      }
+      if (ch === '"') {
+        inQuote = false;
+        const tail = line.slice(i + 1);
+        if (tail.length > 0 && !/^\s/.test(tail) && KNOWN_VERBS_RE.test(tail)) {
+          parts.push(line.slice(segStart, i + 1));
+          segStart = i + 1;
+        }
+      }
+    } else if (ch === '"') {
+      inQuote = true;
+    }
+  }
+  const rest = line.slice(segStart);
+  if (rest.trim().length > 0 || parts.length === 0) {
+    parts.push(rest);
+  }
+  return parts;
+}
+
 /**
  * Feeds streamed text chunks from a model and emits completed commands line by line,
  * so earlier actions can start before the model finishes generating.
@@ -425,8 +464,10 @@ export class StreamCommandParser {
     while (newlineIdx !== -1) {
       const line = this.buffer.slice(0, newlineIdx);
       this.buffer = this.buffer.slice(newlineIdx + 1);
-      const parsed = parseCommandLine(line);
-      if (parsed) results.push(parsed);
+      for (const sub of splitGluedCommandLine(line)) {
+        const parsed = parseCommandLine(sub);
+        if (parsed) results.push(parsed);
+      }
       newlineIdx = this.buffer.indexOf("\n");
     }
     return results;
@@ -435,8 +476,12 @@ export class StreamCommandParser {
   flush(): CommandParseResult[] {
     const rest = this.buffer;
     this.buffer = "";
-    const parsed = parseCommandLine(rest);
-    return parsed ? [parsed] : [];
+    const results: CommandParseResult[] = [];
+    for (const sub of splitGluedCommandLine(rest)) {
+      const parsed = parseCommandLine(sub);
+      if (parsed) results.push(parsed);
+    }
+    return results;
   }
 
   reset(): void {

@@ -49,5 +49,17 @@ fi
 if [[ -n "${OSD_TARGET_TICK_MS:-}" ]]; then
   OPEN_ARGS+=(--env "OSD_TARGET_TICK_MS=${OSD_TARGET_TICK_MS}")
 fi
+if [[ -n "${OSD_MAX_EDGE:-}" ]]; then
+  OPEN_ARGS+=(--env "OSD_MAX_EDGE=${OSD_MAX_EDGE}")
+fi
+if [[ -n "${OSD_SINGLE_SHOT_MAX_EDGE:-}" ]]; then
+  OPEN_ARGS+=(--env "OSD_SINGLE_SHOT_MAX_EDGE=${OSD_SINGLE_SHOT_MAX_EDGE}")
+fi
+if [[ -n "${OSD_JPEG_QUALITY:-}" ]]; then
+  OPEN_ARGS+=(--env "OSD_JPEG_QUALITY=${OSD_JPEG_QUALITY}")
+fi
+if [[ -n "${OSD_RECORD_OVERLAY:-}" ]]; then
+  OPEN_ARGS+=(--env "OSD_RECORD_OVERLAY=${OSD_RECORD_OVERLAY}")
+fi
 
 exec env -u ELECTRON_RUN_AS_NODE open "${OPEN_ARGS[@]}"

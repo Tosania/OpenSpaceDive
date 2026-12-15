@@ -5,6 +5,7 @@ import {
   QwenRealtimeClient,
   RecordingDriver,
   SessionActor,
+  StreamCommandParser,
   parseCommandLine,
   type SessionStatus,
   type VisionModelProvider,
@@ -792,4 +793,47 @@ test("SessionActor does not overwrite yielded status after open_url settle finis
   const yieldedIdx = phases.indexOf("yielded");
   assert.ok(yieldedIdx >= 0, "expected yielded status");
   assert.equal(phases.slice(yieldedIdx + 1).includes("active"), false, `stale active status emitted after yield: ${phases.join(",")}`);
+});
+
+test("StreamCommandParser splits glued commands after closing quotes and clamps scroll pixels", () => {
+  const parser = new StreamCommandParser();
+  const out = [
+    ...parser.push('open_app "Finder"keep\n'),
+    ...parser.push('type "快速开始"click 530 60\n'),
+    ...parser.push('type "say \\"keep\\""\n'),
+    ...parser.push('say "keep going"\n'),
+    ...parser.push("scroll 5000 -9999\n"),
+    ...parser.flush(),
+  ];
+  assert.equal(out.length, 7);
+  assert.ok(out[0]?.ok && out[0].command.kind === "open_app" && out[0].command.name === "Finder");
+  assert.ok(out[1]?.ok && out[1].command.kind === "keep");
+  assert.ok(out[2]?.ok && out[2].command.kind === "action" && out[2].command.action.kind === "type_text" && out[2].command.action.text === "快速开始");
+  assert.ok(out[3]?.ok && out[3].command.kind === "action" && out[3].command.action.kind === "click" && out[3].command.action.x === 530);
+  assert.ok(out[4]?.ok && out[4].command.kind === "action" && out[4].command.action.kind === "type_text" && out[4].command.action.text === 'say "keep"');
+  assert.ok(out[5]?.ok && out[5].command.kind === "say" && out[5].command.text === "keep going");
+  assert.ok(out[6]?.ok && out[6].command.kind === "action" && out[6].command.action.kind === "scroll" && out[6].command.action.dx === 2400 && out[6].command.action.dy === -2400);
+});
+
+test("SessionActor requests highDetail frames for single-shot goals and standard frames for autopilot", async () => {
+  const hints: Array<boolean | undefined> = [];
+  const makeModel = (): VisionModelProvider => ({
+    name: "done-only",
+    async *streamTurn() {
+      yield 'done "ok"\n';
+    },
+  });
+  const session = new SessionActor(
+    new RecordingDriver(),
+    makeModel(),
+    async (opts) => {
+      hints.push(opts?.highDetail);
+      return { seq: hints.length * 2, width: 1280, height: 828, jpegBase64: "F", tsMs: Date.now() };
+    },
+    {},
+    { sleepMs: async () => {}, holdRenewIntervalMs: 0 },
+  );
+  await session.submitGoal("读小字");
+  await session.startAutopilot("跑图");
+  assert.deepEqual(hints, [true, false]);
 });

@@ -401,12 +401,21 @@ impl PlatformBackend for WindowsBackend {
         if let Some((x, y)) = pos {
             self.move_to(x, y)?;
         }
+        // Protocol contract: scroll deltas are pixels (-dy = down, +dy = up); 120 WHEEL_DELTA ~= 100 px.
+        let to_delta = |px: i32| -> i32 {
+            let c = px.clamp(-2400, 2400);
+            if c == 0 {
+                return 0;
+            }
+            let d = (c * WHEEL_DELTA as i32) / 100;
+            if d == 0 { c.signum() } else { d }
+        };
         let mut inputs = Vec::new();
         if dy != 0 {
-            inputs.push(self.mouse_input(0, 0, (dy * WHEEL_DELTA as i32) as u32, MOUSEEVENTF_WHEEL));
+            inputs.push(self.mouse_input(0, 0, to_delta(dy) as u32, MOUSEEVENTF_WHEEL));
         }
         if dx != 0 {
-            inputs.push(self.mouse_input(0, 0, (dx * WHEEL_DELTA as i32) as u32, MOUSEEVENTF_HWHEEL));
+            inputs.push(self.mouse_input(0, 0, to_delta(dx) as u32, MOUSEEVENTF_HWHEEL));
         }
         send_inputs(&inputs)
     }
