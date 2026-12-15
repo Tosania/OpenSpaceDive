@@ -6,6 +6,8 @@ export interface VisionTurnInput {
   jpegBase64: string;
   /** Optional smaller thumbnail of the previous tick's frame for motion awareness. */
   previousJpegBase64?: string;
+  /** Per-turn override to temporarily enable/disable hidden reasoning (e.g. stuck recovery). */
+  disableThinking?: boolean;
   maxTokens?: number;
   temperature?: number;
 }
@@ -85,17 +87,18 @@ export class OpenAICompatibleVisionProvider implements VisionModelProvider {
       image_url: { url: `data:image/jpeg;base64,${input.jpegBase64}` },
     });
 
+    const disableThinking = input.disableThinking ?? this.disableThinking;
     const body: Record<string, unknown> = {
       model: this.model,
       stream: true,
       temperature: input.temperature ?? 0.1,
-      max_tokens: input.maxTokens ?? (this.disableThinking ? 96 : 256),
+      max_tokens: input.maxTokens ?? (disableThinking ? 96 : 384),
       messages: [
         { role: "system", content: input.systemPrompt },
         { role: "user", content },
       ],
     };
-    if (this.disableThinking) {
+    if (disableThinking) {
       body.thinking = { type: "disabled" };
     }
 

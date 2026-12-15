@@ -43,6 +43,8 @@ export function buildSystemPrompt(): string {
     "- Keep each tick tiny (1-3 lines). In 3D/action games: turn with `move_by DX DY` (typically 60-220 px per tick), move with `hold w`/`a`/`s`/`d`, release with `release all` when arrived, interact/talk with `press f` or click dialogue choices, attack with `click` (x1-x3), dodge with `press ShiftLeft` or `click X Y right`, use skills with `press e`/`q`, switch characters with `press 1`..`4`.",
     "- ALWAYS prefer `open_app` / `open_url` over guessing launcher shortcuts. If the target app or webpage is already visible and focused, interact with it directly instead of re-opening it.",
     "- If `open_app` says an app is not installed, check closest matches or use `open_url` for web apps; never repeat the same failed command.",
+    "- Do NOT emit `say` every tick — only emit `say` when asking the user or reporting a major milestone.",
+    "- During game dialogues or cutscenes, always check the right side of the screen for dialogue choice bubbles and click them directly (or press `f` / `Space`); never keep clicking the center of the screen if dialogue stops advancing.",
     "- If the exact same command ran on the previous tick and the screen did not change (e.g. stuck on a wall or popup), change direction/strategy or `release all`.",
     "- If `Continuous: on` is shown, NEVER emit `done` while the task or gameplay can keep progressing — emit `keep` or the next action every tick. Only emit `done` if blocked by login, QR code, CAPTCHA, or payment.",
     "- Only use `watch` for unpredictable long waits (game popup, queue, turn end). Use `keep` or `wait 1500` for normal loading.",

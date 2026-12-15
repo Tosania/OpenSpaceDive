@@ -86,6 +86,43 @@ impl FrameHeader {
     }
 }
 
+#[cfg(unix)]
+fn is_pid_alive(pid: u32) -> bool {
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    let rc = unsafe { kill(pid as i32, 0) };
+    if rc == 0 {
+        return true;
+    }
+    // EPERM (1) means the process exists under another user; treat as alive.
+    io::Error::last_os_error().raw_os_error() == Some(1)
+}
+
+#[cfg(unix)]
+fn cleanup_stale_slots(dir: &Path) {
+    let my_pid = std::process::id();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for ent in entries.flatten() {
+        let name = ent.file_name();
+        let Some(s) = name.to_str() else { continue };
+        let Some(rest) = s.strip_prefix("openspacedive-frame-") else { continue };
+        let Some(pid_str) = rest.strip_suffix(".shm") else { continue };
+        let Ok(pid) = pid_str.parse::<u32>() else { continue };
+        if pid != my_pid && !is_pid_alive(pid) {
+            let _ = std::fs::remove_file(ent.path());
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn cleanup_stale_slots(_dir: &Path) {}
+
 /// Cross-platform latest-frame shared buffer file using an odd/even sequence lock
 /// so Electron can read frames via OS page cache without a native C++ addon.
 pub struct FrameSlot {
@@ -97,7 +134,9 @@ pub struct FrameSlot {
 
 impl FrameSlot {
     pub fn create_default() -> io::Result<Self> {
-        let path = std::env::temp_dir().join(format!("openspacedive-frame-{}.shm", std::process::id()));
+        let dir = std::env::temp_dir();
+        cleanup_stale_slots(&dir);
+        let path = dir.join(format!("openspacedive-frame-{}.shm", std::process::id()));
         Self::create_at(path)
     }
 

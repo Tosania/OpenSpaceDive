@@ -489,3 +489,49 @@ test("SessionActor tracks held keys across keep ticks, passes 2nd frame, and rel
   assert.deepEqual(session.held, []);
   assert.equal(session.interruption.snapshot().phase, "idle");
 });
+
+test("SessionActor compresses repeated history, deduplicates say, and escalates to slow-brain on repeat streak", async () => {
+  const driver = new RecordingDriver();
+  const says: string[] = [];
+  const inputs: Array<{ text: string; disableThinking?: boolean }> = [];
+  let turn = 0;
+  let now = 1000;
+  let session!: SessionActor;
+
+  const model: VisionModelProvider = {
+    name: "fake-stuck-loop",
+    async *streamTurn(input) {
+      turn++;
+      inputs.push({ text: input.userText, ...(input.disableThinking !== undefined ? { disableThinking: input.disableThinking } : {}) });
+      if (turn <= 6) {
+        yield 'click 380 300\nsay "对话中"\n';
+      } else {
+        yield 'click 600 320\ndone "broke out"\n';
+      }
+    },
+  };
+
+  session = new SessionActor(
+    driver,
+    model,
+    async () => ({ seq: turn * 2, width: 768, height: 496, jpegBase64: "F", tsMs: now }),
+    { onSay: (t) => says.push(t) },
+    {
+      nowMs: () => now,
+      sleepMs: async (ms) => {
+        now += ms;
+      },
+      holdRenewIntervalMs: 0,
+    },
+  );
+
+  await session.startAutopilot("过剧情");
+  assert.equal(turn, 7);
+  assert.equal(says.length, 1, "identical say toast within 15 s must be deduplicated");
+  assert.equal(inputs[2]?.text.includes('say "对话中"'), false, "say must not pollute Recent actions");
+  assert.ok(inputs[3]?.text.includes("click 380 300 (x3)"), `expected RLE compression in ${inputs[3]?.text}`);
+  // After 5 identical ticks (turns 1..5), turn 6 must escalate to slow-brain thinking with cleared history.
+  assert.equal(inputs[5]?.disableThinking, false);
+  assert.ok(inputs[5]?.text.includes("STUCK BREAKER"));
+  assert.equal(inputs[5]?.text.includes("Recent actions:"), false);
+});

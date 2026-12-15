@@ -84,6 +84,16 @@ function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function normalizeCommandSignature(cmd: ParsedCommand): string {
+  if (cmd.kind !== "action") return cmd.raw.trim().toLowerCase();
+  const a = cmd.action;
+  if (a.kind === "click" && a.x !== undefined && a.y !== undefined) {
+    // Bucket coordinates to 16 px so tiny jitter around the same spot still counts as repeating.
+    return `click ${Math.round(a.x / 16) * 16} ${Math.round(a.y / 16) * 16} ${a.button}`;
+  }
+  return cmd.raw.trim().toLowerCase();
+}
+
 interface ConfirmWaiter {
   resolve: (approved: boolean) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -115,6 +125,8 @@ export class SessionActor {
   private currentGoal = "";
   private continuous = false;
   private history: string[] = [];
+  private lastSayText = "";
+  private lastSayMs = 0;
   private heldKeys = new Set<string>();
   private heldButtons = new Set<MouseButton>();
   private renewTimer: ReturnType<typeof setInterval> | null = null;
@@ -194,6 +206,25 @@ export class SessionActor {
   private clearHeld(): void {
     this.heldKeys.clear();
     this.heldButtons.clear();
+  }
+
+  private pushHistory(entry: string): void {
+    const clean = entry.trim();
+    if (!clean) return;
+    const prev = this.history[this.history.length - 1];
+    if (prev) {
+      const m = /^(.*) \(x(\d+)\)$/.exec(prev);
+      const base = m ? m[1]! : prev;
+      const count = m ? Number(m[2]) : 1;
+      if (base === clean) {
+        this.history[this.history.length - 1] = `${base} (x${count + 1})`;
+        return;
+      }
+    }
+    this.history.push(clean);
+    if (this.history.length > 24) {
+      this.history.splice(0, this.history.length - 24);
+    }
   }
 
   private trackExecutedAction(action: DriverAction): void {
@@ -612,6 +643,8 @@ export class SessionActor {
     let consecutiveStale = 0;
     let consecutiveParseErrors = 0;
     let staticTicks = 0;
+    let lastTickSig = "";
+    let repeatStreak = 0;
     this.startHoldRenewer(epoch);
 
     try {
@@ -637,6 +670,13 @@ export class SessionActor {
         const frameChanged = this.prevFrameSeq === null || this.prevFrameSeq !== frame.seq;
         const previousJpegBase64 = frameChanged ? this.prevThumbBase64 : undefined;
         const useAnchor = DEICTIC_RE.test(this.currentGoal) ? this.userAnchor : null;
+        const escalateThink = repeatStreak >= 5 && (repeatStreak - 5) % 4 === 0;
+        let effectiveNote = note;
+        if (escalateThink) {
+          effectiveNote = `STUCK BREAKER: You repeated "${lastTickSig}" ${repeatStreak} times in a row. Do NOT repeat "${lastTickSig}" again! Carefully inspect the current screenshot: look for dialogue choice bubbles on the right side, a confirm/close/skip button, an [F] prompt, a popup/tutorial, or a different direction around an obstacle. Emit a DIFFERENT action.`;
+        } else if (repeatStreak >= 3 && !effectiveNote) {
+          effectiveNote = `Notice: "${lastTickSig}" already repeated ${repeatStreak}x. Verify the screen is actually advancing; if not, try a different action (e.g. click a dialogue option on the right, press f/Space/Escape, or turn).`;
+        }
         const userText = formatTurnUserText({
           goal: this.currentGoal,
           ctx: {
@@ -644,12 +684,13 @@ export class SessionActor {
             height: frame.height,
             ...(this.environmentHint ? { environmentHint: this.environmentHint } : {}),
           },
-          history: this.history,
+          // Hide repetitive history on slow-brain recovery ticks so the model cannot mimic itself.
+          history: escalateThink ? [] : this.history,
           held: this.held,
           continuous: this.continuous,
           hasPreviousFrame: Boolean(previousJpegBase64),
           anchor: useAnchor,
-          note,
+          note: effectiveNote,
         });
         note = undefined;
 
@@ -663,11 +704,15 @@ export class SessionActor {
         let sawKeep = false;
         let actionsThisTick = 0;
         let cappedTick = false;
+        const tickActionSigs: string[] = [];
         let sawParseError: string | null = null;
         let shouldReobserve = false;
         let firstToken = false;
 
-        if (turn === 0 || this.tickTimestamps.length < 2) {
+        if (escalateThink) {
+          this.emitStatus("thinking", "检测到重复操作，正在切换思考模式…");
+          this.recordTrace(epoch, `stuck_breaker: ${lastTickSig} (x${repeatStreak})`, "ok", undefined, tracker);
+        } else if (turn === 0 || this.tickTimestamps.length < 2) {
           this.emitStatus("thinking", this.formatLiveLabel("正在看图思考…"));
         }
         tracker.mark("req_sent", this.nowMs());
@@ -679,6 +724,11 @@ export class SessionActor {
               userText,
               jpegBase64: frame.jpegBase64,
               ...(previousJpegBase64 ? { previousJpegBase64 } : {}),
+              ...(escalateThink
+                ? { disableThinking: false, temperature: 0.45, maxTokens: 512 }
+                : repeatStreak >= 3
+                  ? { temperature: 0.35 }
+                  : {}),
             },
             ac.signal,
           )) {
@@ -707,6 +757,7 @@ export class SessionActor {
               if (flow === "keep") sawKeep = true;
               if (flow === "action") {
                 sawAction = true;
+                tickActionSigs.push(normalizeCommandSignature(res.command));
                 actionsThisTick += 1;
                 if (actionsThisTick >= this.maxActionsPerTick) {
                   cappedTick = true;
@@ -735,6 +786,7 @@ export class SessionActor {
               if (flow === "keep") sawKeep = true;
               if (flow === "action") {
                 sawAction = true;
+                tickActionSigs.push(normalizeCommandSignature(res.command));
                 actionsThisTick += 1;
                 if (actionsThisTick >= this.maxActionsPerTick) break;
               }
@@ -787,9 +839,18 @@ export class SessionActor {
           consecutiveParseErrors = 0;
           staticTicks = 0;
           this.consecutiveWatchExpiries = 0;
+          const sig = tickActionSigs.join(" ; ");
+          if (sig && sig === lastTickSig) {
+            repeatStreak += 1;
+          } else {
+            lastTickSig = sig;
+            repeatStreak = sig ? 1 : 0;
+          }
           this.emitStatus("active", this.formatLiveLabel("执行中"));
         } else if (sawKeep) {
           consecutiveParseErrors = 0;
+          repeatStreak = 0;
+          lastTickSig = "";
           this.emitStatus("active", this.formatLiveLabel("执行中"));
           if (!frameChanged && this.heldKeys.size === 0 && this.heldButtons.size === 0) {
             staticTicks += 1;
@@ -841,10 +902,16 @@ export class SessionActor {
     tracker.mark("line_ready", this.nowMs());
 
     switch (cmd.kind) {
-      case "say":
-        this.listener.onSay?.(cmd.text);
-        this.history.push(`say "${cmd.text}"`);
+      case "say": {
+        const now = this.nowMs();
+        if (cmd.text !== this.lastSayText || now - this.lastSayMs >= 15000) {
+          this.lastSayText = cmd.text;
+          this.lastSayMs = now;
+          this.listener.onSay?.(cmd.text);
+        }
+        // Intentionally omit `say` from `history` so it never seeds a greedy repetition loop.
         return "continue";
+      }
       case "point":
         this.listener.onOverlay?.({ kind: "candidate", x: cmd.x, y: cmd.y, label: cmd.label });
         this.history.push(cmd.raw);
@@ -882,7 +949,7 @@ export class SessionActor {
       case "release_all": {
         await this.releaseHeldNow();
         tracker.mark("act_done", this.nowMs());
-        this.history.push("release all");
+        this.pushHistory("release all");
         this.recordTrace(epoch, cmd.raw, "ok", undefined, tracker);
         return "action";
       }
@@ -952,7 +1019,7 @@ export class SessionActor {
           if (cmd.target) {
             this.listener.onOverlay?.({ kind: "click_pulse", x: cmd.target.x, y: cmd.target.y });
           }
-          this.history.push(cmd.raw);
+          this.pushHistory(cmd.raw);
           this.recordTrace(epoch, cmd.raw, "ok", undefined, tracker);
           return "action";
         }
@@ -977,7 +1044,7 @@ export class SessionActor {
           });
           if (retry.status === "executed") {
             tracker.mark("act_done", this.nowMs());
-            this.history.push(cmd.raw);
+            this.pushHistory(cmd.raw);
             this.recordTrace(epoch, cmd.raw, "ok", undefined, tracker);
             return "action";
           }
