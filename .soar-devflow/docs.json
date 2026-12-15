@@ -1,0 +1,44 @@
+{
+  "mode": "feishu-wiki",
+  "local_docs_dirs": [
+    "docs"
+  ],
+  "feishu_wiki": {
+    "profile": "openspacedive",
+    "space_id": "7385093265907007516",
+    "parent_node_token": "MJWvwrli5i0rGHk7o6OcHWHnn8f",
+    "root_node_token": "Dyg2wwy3EiSsEukjl3scr3oJnuh",
+    "root_doc_id": "DyUCdeegzolkBQx2tqqc4ELLnVd",
+    "root_url": "https://aiiwq1ptd3e.feishu.cn/wiki/Dyg2wwy3EiSsEukjl3scr3oJnuh",
+    "root_title": "OpenSpaceDive 技术文档与研究成果",
+    "process_overview_node_token": "Sp4rwNr9Fil6dckxshqctCMAn1d",
+    "process_overview_doc_id": "Y8FvdRHFaoGKhex972IcSUuWn0g"
+  },
+  "separation": {
+    "enforce_separate_from_process": true,
+    "disallowed_parent_tokens": [
+      "Sp4rwNr9Fil6dckxshqctCMAn1d",
+      "Y8FvdRHFaoGKhex972IcSUuWn0g"
+    ]
+  },
+  "documents": [
+    {
+      "local_path": "docs/DESIGN.md",
+      "title": "OpenSpaceDive 设计方案（v1）",
+      "category": "reference",
+      "node_token": "IjMbwEFH9i6duOkoElocu4hJnYb",
+      "doc_id": "NhpbdyD2io6IzIxtq0JcMDhUnFb",
+      "parent_node_token": "Dyg2wwy3EiSsEukjl3scr3oJnuh",
+      "url": "https://aiiwq1ptd3e.feishu.cn/wiki/IjMbwEFH9i6duOkoElocu4hJnYb"
+    },
+    {
+      "local_path": "docs/PROTOCOL.md",
+      "title": "驱动通信与共享内存协议（v0.1）",
+      "category": "spec",
+      "node_token": "SDW1wjuEtiLLECkgTxacIJ7dnBf",
+      "doc_id": "QdAbdipyzoQXY0xUPeYcDnIhnSf",
+      "parent_node_token": "Dyg2wwy3EiSsEukjl3scr3oJnuh",
+      "url": "https://aiiwq1ptd3e.feishu.cn/wiki/SDW1wjuEtiLLECkgTxacIJ7dnBf"
+    }
+  ]
+}

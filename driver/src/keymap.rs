@@ -1,0 +1,218 @@
+/// Cross-platform key code mapping from W3C `KeyboardEvent.code` strings
+/// to macOS virtual key codes (`kVK_*`) and Windows Set-1 scan codes.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WinScanCode {
+    pub code: u16,
+    pub extended: bool,
+}
+
+pub fn to_macos_vk(code: &str) -> Option<u16> {
+    Some(match code {
+        "KeyA" => 0x00,
+        "KeyS" => 0x01,
+        "KeyD" => 0x02,
+        "KeyF" => 0x03,
+        "KeyH" => 0x04,
+        "KeyG" => 0x05,
+        "KeyZ" => 0x06,
+        "KeyX" => 0x07,
+        "KeyC" => 0x08,
+        "KeyV" => 0x09,
+        "KeyB" => 0x0B,
+        "KeyQ" => 0x0C,
+        "KeyW" => 0x0D,
+        "KeyE" => 0x0E,
+        "KeyR" => 0x0F,
+        "KeyY" => 0x10,
+        "KeyT" => 0x11,
+        "Digit1" => 0x12,
+        "Digit2" => 0x13,
+        "Digit3" => 0x14,
+        "Digit4" => 0x15,
+        "Digit6" => 0x16,
+        "Digit5" => 0x17,
+        "Equal" => 0x18,
+        "Digit9" => 0x19,
+        "Digit7" => 0x1A,
+        "Minus" => 0x1B,
+        "Digit8" => 0x1C,
+        "Digit0" => 0x1D,
+        "BracketRight" => 0x1E,
+        "KeyO" => 0x1F,
+        "KeyU" => 0x20,
+        "BracketLeft" => 0x21,
+        "KeyI" => 0x22,
+        "KeyP" => 0x23,
+        "Enter" => 0x24,
+        "KeyL" => 0x25,
+        "KeyJ" => 0x26,
+        "Quote" => 0x27,
+        "KeyK" => 0x28,
+        "Semicolon" => 0x29,
+        "Backslash" => 0x2A,
+        "Comma" => 0x2B,
+        "Slash" => 0x2C,
+        "KeyN" => 0x2D,
+        "KeyM" => 0x2E,
+        "Period" => 0x2F,
+        "Tab" => 0x30,
+        "Space" => 0x31,
+        "Backquote" => 0x32,
+        "Backspace" => 0x33,
+        "Escape" => 0x35,
+        "MetaRight" => 0x36,
+        "MetaLeft" => 0x37,
+        "ShiftLeft" => 0x38,
+        "CapsLock" => 0x39,
+        "AltLeft" => 0x3A,
+        "ControlLeft" => 0x3B,
+        "ShiftRight" => 0x3C,
+        "AltRight" => 0x3D,
+        "ControlRight" => 0x3E,
+        "F1" => 0x7A,
+        "F2" => 0x78,
+        "F3" => 0x63,
+        "F4" => 0x76,
+        "F5" => 0x60,
+        "F6" => 0x61,
+        "F7" => 0x62,
+        "F8" => 0x64,
+        "F9" => 0x65,
+        "F10" => 0x6D,
+        "F11" => 0x67,
+        "F12" => 0x6F,
+        "Home" => 0x73,
+        "PageUp" => 0x74,
+        "Delete" => 0x75,
+        "End" => 0x77,
+        "PageDown" => 0x79,
+        "ArrowLeft" => 0x7B,
+        "ArrowRight" => 0x7C,
+        "ArrowDown" => 0x7D,
+        "ArrowUp" => 0x7E,
+        _ => return None,
+    })
+}
+
+pub fn to_windows_scancode(code: &str) -> Option<WinScanCode> {
+    let (sc, ext) = match code {
+        "Escape" => (0x01, false),
+        "Digit1" => (0x02, false),
+        "Digit2" => (0x03, false),
+        "Digit3" => (0x04, false),
+        "Digit4" => (0x05, false),
+        "Digit5" => (0x06, false),
+        "Digit6" => (0x07, false),
+        "Digit7" => (0x08, false),
+        "Digit8" => (0x09, false),
+        "Digit9" => (0x0A, false),
+        "Digit0" => (0x0B, false),
+        "Minus" => (0x0C, false),
+        "Equal" => (0x0D, false),
+        "Backspace" => (0x0E, false),
+        "Tab" => (0x0F, false),
+        "KeyQ" => (0x10, false),
+        "KeyW" => (0x11, false),
+        "KeyE" => (0x12, false),
+        "KeyR" => (0x13, false),
+        "KeyT" => (0x14, false),
+        "KeyY" => (0x15, false),
+        "KeyU" => (0x16, false),
+        "KeyI" => (0x17, false),
+        "KeyO" => (0x18, false),
+        "KeyP" => (0x19, false),
+        "BracketLeft" => (0x1A, false),
+        "BracketRight" => (0x1B, false),
+        "Enter" => (0x1C, false),
+        "ControlLeft" => (0x1D, false),
+        "KeyA" => (0x1E, false),
+        "KeyS" => (0x1F, false),
+        "KeyD" => (0x20, false),
+        "KeyF" => (0x21, false),
+        "KeyG" => (0x22, false),
+        "KeyH" => (0x23, false),
+        "KeyJ" => (0x24, false),
+        "KeyK" => (0x25, false),
+        "KeyL" => (0x26, false),
+        "Semicolon" => (0x27, false),
+        "Quote" => (0x28, false),
+        "Backquote" => (0x29, false),
+        "ShiftLeft" => (0x2A, false),
+        "Backslash" => (0x2B, false),
+        "KeyZ" => (0x2C, false),
+        "KeyX" => (0x2D, false),
+        "KeyC" => (0x2E, false),
+        "KeyV" => (0x2F, false),
+        "KeyB" => (0x30, false),
+        "KeyN" => (0x31, false),
+        "KeyM" => (0x32, false),
+        "Comma" => (0x33, false),
+        "Period" => (0x34, false),
+        "Slash" => (0x35, false),
+        "ShiftRight" => (0x36, false),
+        "AltLeft" => (0x38, false),
+        "Space" => (0x39, false),
+        "CapsLock" => (0x3A, false),
+        "F1" => (0x3B, false),
+        "F2" => (0x3C, false),
+        "F3" => (0x3D, false),
+        "F4" => (0x3E, false),
+        "F5" => (0x3F, false),
+        "F6" => (0x40, false),
+        "F7" => (0x41, false),
+        "F8" => (0x42, false),
+        "F9" => (0x43, false),
+        "F10" => (0x44, false),
+        "F11" => (0x57, false),
+        "F12" => (0x58, false),
+        // Extended (E0) keys
+        "NumpadEnter" => (0x1C, true),
+        "ControlRight" => (0x1D, true),
+        "NumpadDivide" => (0x35, true),
+        "AltRight" => (0x38, true),
+        "Home" => (0x47, true),
+        "ArrowUp" => (0x48, true),
+        "PageUp" => (0x49, true),
+        "ArrowLeft" => (0x4B, true),
+        "ArrowRight" => (0x4D, true),
+        "End" => (0x4F, true),
+        "ArrowDown" => (0x50, true),
+        "PageDown" => (0x51, true),
+        "Insert" => (0x52, true),
+        "Delete" => (0x53, true),
+        "MetaLeft" => (0x5B, true),
+        "MetaRight" => (0x5C, true),
+        _ => return None,
+    };
+    Some(WinScanCode {
+        code: sc,
+        extended: ext,
+    })
+}
+
+pub fn is_valid_code(code: &str) -> bool {
+    to_macos_vk(code).is_some() || to_windows_scancode(code).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn common_game_keys_map_on_both_platforms() {
+        for code in [
+            "KeyW", "KeyA", "KeyS", "KeyD", "Space", "ShiftLeft", "ControlLeft", "AltLeft",
+            "Escape", "Enter", "Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Period",
+        ] {
+            assert!(to_macos_vk(code).is_some(), "missing macOS vk for {code}");
+            assert!(
+                to_windows_scancode(code).is_some(),
+                "missing Windows scancode for {code}"
+            );
+        }
+        assert!(to_windows_scancode("ArrowUp").unwrap().extended);
+        assert!(to_windows_scancode("ControlRight").unwrap().extended);
+        assert!(!to_windows_scancode("KeyW").unwrap().extended);
+    }
+}

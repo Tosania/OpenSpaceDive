@@ -1,0 +1,57 @@
+{
+  "1e6af2c6-7aa7-4936-baf0-4fed14a68db6": {
+    "id": "OSD-00",
+    "doc_id": "XsGqdOseno2M40xkVLOc7yJsnAh",
+    "node_token": "PD6XwGButiYzMkkBjNZcS2zYn9c",
+    "url": "https://aiiwq1ptd3e.feishu.cn/wiki/PD6XwGButiYzMkkBjNZcS2zYn9c"
+  },
+  "3e5dfde9-dab8-4c6e-8f2d-5c2114b41311": {
+    "id": "OSD-01",
+    "title": "Day 0 仓库骨架、跨平台协议与核心/驱动离线测试",
+    "document_id": "YFwOdROphoxne2xC33CcpwPXnbe",
+    "node_token": "VHRhwdPF3iV7GlkfnPec8QEAnVd",
+    "url": "https://aiiwq1ptd3e.feishu.cn/wiki/VHRhwdPF3iV7GlkfnPec8QEAnVd"
+  },
+  "6aabb944-d2d9-4a77-9ed4-1e7cd5b8808b": {
+    "id": "OSD-02",
+    "title": "macOS 屏幕采集（排除自身悬浮窗）与全局输入监听钩子",
+    "document_id": "ETlAdaKlDovMorx7vhkcY9XxnFc",
+    "node_token": "JrjpwWHnGiGAlukD1i8cK9Xgnbe",
+    "url": "https://aiiwq1ptd3e.feishu.cn/wiki/JrjpwWHnGiGAlukD1i8cK9Xgnbe"
+  },
+  "5c7a24e0-36e8-42f9-a406-4e30fb0327e1": {
+    "id": "OSD-03",
+    "title": "Windows 驱动验证：扫描码输入、管理员权限检测与单独提权",
+    "document_id": "Fmw3dx4NkoDqnGx6eb5cUtGLnof",
+    "node_token": "RjISwGYcqij9nKkwRgAcBCFwngc",
+    "url": "https://aiiwq1ptd3e.feishu.cn/wiki/RjISwGYcqij9nKkwRgAcBCFwngc"
+  },
+  "99cc9f6c-4d05-4853-b9ae-c79058488bb6": {
+    "id": "OSD-04",
+    "title": "macOS 全链路串联：DeepSeek 视觉决策、流式执行与 watch_until",
+    "document_id": "NRnBdYuwloYRVHxBMriclFmInPe",
+    "node_token": "LsyHwq7OuiSpaekKbXbctHKDnQc",
+    "url": "https://aiiwq1ptd3e.feishu.cn/wiki/LsyHwq7OuiSpaekKbXbctHKDnQc"
+  },
+  "138b0a2b-94c3-455e-9c25-5a460aeb177f": {
+    "id": "OSD-05",
+    "title": "Chromium 回声消除采集、Qwen 实时语音与三级软暂停打断",
+    "document_id": "Nyv9d3iQHoXOh2xAKSWcwNgynxb",
+    "node_token": "L1PawVvCti0OqWksnWbcSjzTnIe",
+    "url": "https://aiiwq1ptd3e.feishu.cn/wiki/L1PawVvCti0OqWksnWbcSjzTnIe"
+  },
+  "0ca67f7d-0f53-415b-8cee-88d737ad1c47": {
+    "id": "OSD-06",
+    "title": "悬浮提示层与高危操作显式确认交互",
+    "document_id": "JA69dOheFoWA11xZTq1cemZwnvh",
+    "node_token": "PYGWw6PXgi8mcokz4X8cbQ1mnHe",
+    "url": "https://aiiwq1ptd3e.feishu.cn/wiki/PYGWw6PXgi8mcokz4X8cbQ1mnHe"
+  },
+  "4e603f41-c2df-4b0c-8e9c-8d4d35c07c1e": {
+    "id": "OSD-07",
+    "title": "游戏手感加固、故障注入与双平台统一跨应用演示验收",
+    "document_id": "AVwLd6SHcoVAqJxt9PFc1CCTnEb",
+    "node_token": "NNLdwKhyCiMN6Bk0KlFcevnRnOf",
+    "url": "https://aiiwq1ptd3e.feishu.cn/wiki/NNLdwKhyCiMN6Bk0KlFcevnRnOf"
+  }
+}

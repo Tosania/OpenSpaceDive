@@ -1,0 +1,34 @@
+{
+  "mode": "feishu-wiki",
+  "local_docs_dirs": [
+    "docs"
+  ],
+  "feishu_wiki": {
+    "profile": "",
+    "space_id": "7000000000000000000",
+    "parent_node_token": "WikiHubNodeToken",
+    "root_node_token": "ResultsTreeRootNodeToken",
+    "root_doc_id": "ResultsTreeRootDocToken",
+    "root_url": "https://your-tenant.feishu.cn/wiki/ResultsTreeRootNodeToken",
+    "root_title": "my-project 技术文档与研究成果",
+    "process_overview_node_token": "OverviewWikiNodeToken",
+    "process_overview_doc_id": "OverviewDocObjToken"
+  },
+  "separation": {
+    "enforce_separate_from_process": true,
+    "disallowed_parent_tokens": [
+      "OverviewWikiNodeToken"
+    ]
+  },
+  "documents": [
+    {
+      "local_path": "docs/architecture.md",
+      "title": "系统架构与设计",
+      "category": "reference",
+      "node_token": "ArchDocNodeToken",
+      "doc_id": "ArchDocObjToken",
+      "parent_node_token": "ResultsTreeRootNodeToken",
+      "url": "https://your-tenant.feishu.cn/wiki/ArchDocNodeToken"
+    }
+  ]
+}

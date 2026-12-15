@@ -1,0 +1,31 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+out/
+release/
+*.tsbuildinfo
+driver/target/
+docs/site/.vitepress/cache/
+docs/site/.vitepress/dist/
+
+# Python
+__pycache__/
+*.pyc
+
+# Logs & runtime telemetry
+*.log
+npm-debug.log*
+runs/
+
+# Environment & secrets (never commit credentials)
+.env
+.env.*
+!.env.example
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

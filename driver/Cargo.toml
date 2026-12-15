@@ -1,0 +1,10 @@
+[package]
+name = "openspacedive-driver"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Independent cross-platform capture, input, and safety watchdog driver for OpenSpaceDive"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
