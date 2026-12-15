@@ -13,6 +13,7 @@ docs/site/.vitepress/dist/
 # Python
 __pycache__/
 *.pyc
+.soar-devflow/*.lock
 
 # Logs & runtime telemetry
 *.log

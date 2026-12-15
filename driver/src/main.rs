@@ -1,11 +1,10 @@
+mod frame_gate;
 mod gate;
 mod held;
 mod keymap;
 mod platform;
 mod protocol;
-#[allow(dead_code)]
 mod shm;
-#[allow(dead_code)]
 mod watch;
 
 use std::io::{self, BufRead, Write};
@@ -17,21 +16,26 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::gate::WriteGate;
+use crate::frame_gate::{FrameDecision, FrameGate};
+use crate::gate::{GateState, WriteGate};
 use crate::held::{HeldInputs, HeldItem};
 use crate::keymap::is_valid_code;
 use crate::platform::stub::StubBackend;
-use crate::platform::{generate_event_tag, BackendError, PlatformBackend};
+use crate::platform::{generate_event_tag, BackendError, InputHookEvent, PlatformBackend};
 use crate::protocol::{
-    DriverAction, DriverEvent, DriverRequest, DriverResponse, MouseButton, WatchAddParams,
-    DEFAULT_HOLD_MS, PROTOCOL_VERSION,
+    DriverAction, DriverEvent, DriverRequest, DriverResponse, MouseButton, Rect, WatchAddParams,
+    WatchOnHit, DEFAULT_HOLD_MS, PROTOCOL_VERSION,
 };
+use crate::shm::{FrameSlot, PixelFormat};
 use crate::watch::WatchRegistry;
 
 struct DriverState {
     gate: WriteGate,
     held: HeldInputs,
     watches: WatchRegistry,
+    frame_gate: FrameGate,
+    frame_slot: Option<FrameSlot>,
+    capture_active: bool,
 }
 
 struct Shared {
@@ -40,6 +44,7 @@ struct Shared {
     stdout: Mutex<io::Stdout>,
     started: Instant,
     running: AtomicBool,
+    is_stub: bool,
 }
 
 impl Shared {
@@ -91,6 +96,177 @@ impl Shared {
         }
         labels
     }
+
+    fn handle_frame(
+        self: &Arc<Self>,
+        pixels: &[u8],
+        width: u32,
+        height: u32,
+        stride: usize,
+        is_bgra: bool,
+        ts_us: u64,
+    ) {
+        let now = Instant::now();
+        let (eval, frame_event) = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let eval = st
+                .watches
+                .evaluate_frame(pixels, width, height, stride, is_bgra, now);
+            let decision = st
+                .frame_gate
+                .evaluate(pixels, width, height, stride, is_bgra, now);
+            let frame_event = match decision {
+                FrameDecision::Skip => None,
+                FrameDecision::Heartbeat => {
+                    if let Some(slot) = st.frame_slot.as_mut() {
+                        let rect = Rect {
+                            x: 0,
+                            y: 0,
+                            w: 0,
+                            h: 0,
+                        };
+                        let fmt = if is_bgra {
+                            PixelFormat::Bgra8
+                        } else {
+                            PixelFormat::Rgba8
+                        };
+                        slot.write_frame(pixels, width, height, stride, fmt, rect, ts_us)
+                            .ok()
+                            .map(|(seq, byte_len)| {
+                                (
+                                    seq,
+                                    byte_len,
+                                    rect,
+                                    slot.path().to_string_lossy().to_string(),
+                                )
+                            })
+                    } else {
+                        None
+                    }
+                }
+                FrameDecision::Changed(opt_rect) => {
+                    if let Some(slot) = st.frame_slot.as_mut() {
+                        let rect = opt_rect.unwrap_or(Rect {
+                            x: 0,
+                            y: 0,
+                            w: width,
+                            h: height,
+                        });
+                        let fmt = if is_bgra {
+                            PixelFormat::Bgra8
+                        } else {
+                            PixelFormat::Rgba8
+                        };
+                        slot.write_frame(pixels, width, height, stride, fmt, rect, ts_us)
+                            .ok()
+                            .map(|(seq, byte_len)| {
+                                (
+                                    seq,
+                                    byte_len,
+                                    rect,
+                                    slot.path().to_string_lossy().to_string(),
+                                )
+                            })
+                    } else {
+                        None
+                    }
+                }
+            };
+            (eval, frame_event)
+        };
+
+        if let Some((seq, byte_len, changed_rect, shm_path)) = frame_event {
+            self.emit(
+                "frame_ready",
+                json!({
+                    "seq": seq,
+                    "width": width,
+                    "height": height,
+                    "changed_rect": changed_rect,
+                    "shm_path": shm_path,
+                    "byte_len": byte_len,
+                }),
+            );
+        }
+
+        for wid in eval.expired {
+            self.emit("watch_expired", json!({ "watch_id": wid }));
+        }
+
+        for hit in eval.hits {
+            match hit.on_hit {
+                Some(WatchOnHit::Action(action)) => {
+                    let me = Arc::clone(self);
+                    let wid = hit.watch_id.clone();
+                    let epoch = hit.epoch;
+                    let metric = hit.metric;
+                    let run = move || {
+                        let res = execute_action(&me, epoch, action);
+                        me.emit(
+                            "watch_hit",
+                            json!({
+                                "watch_id": wid,
+                                "epoch": epoch,
+                                "metric": metric,
+                                "executed": res.is_ok(),
+                                "error": res.err().map(|e| e.code),
+                            }),
+                        );
+                    };
+                    if self.is_stub {
+                        run();
+                    } else {
+                        let _ = thread::Builder::new().name("osd-watch-act".into()).spawn(run);
+                    }
+                }
+                _ => {
+                    self.emit(
+                        "watch_hit",
+                        json!({
+                            "watch_id": hit.watch_id,
+                            "epoch": hit.epoch,
+                            "metric": hit.metric,
+                            "executed": false,
+                        }),
+                    );
+                }
+            }
+        }
+    }
+
+    fn handle_hook_event(&self, ev: InputHookEvent) {
+        match ev {
+            InputHookEvent::EmergencyStop => {
+                let new_epoch = {
+                    let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    st.watches.clear_all();
+                    st.gate.emergency_stop()
+                };
+                let released = self.release_all("hotkey");
+                self.emit(
+                    "emergency_stop",
+                    json!({ "reason": "hotkey", "epoch": new_epoch, "released": released }),
+                );
+            }
+            InputHookEvent::UserYield { kind, x, y } => {
+                let should_emit = {
+                    let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let busy = matches!(st.gate.state(), GateState::Open | GateState::SoftPaused);
+                    if busy {
+                        st.gate.yield_to_user();
+                    }
+                    busy
+                };
+                if should_emit {
+                    let released = self.release_all("user_yield");
+                    self.emit(
+                        "user_yield",
+                        json!({ "kind": kind, "x": x, "y": y, "released": released }),
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -120,6 +296,39 @@ struct RenewHoldParams {
 #[derive(Deserialize)]
 struct WatchCancelParams {
     watch_id: String,
+}
+
+#[derive(Deserialize, Default)]
+struct CaptureStartParams {
+    #[serde(default = "default_fps")]
+    fps: u32,
+    #[serde(default = "default_max_edge")]
+    max_edge: u32,
+    #[serde(default = "default_heartbeat_ms")]
+    heartbeat_ms: u64,
+    #[serde(default)]
+    exclude_pids: Vec<i32>,
+    #[serde(default)]
+    exclude_wids: Vec<u32>,
+}
+
+fn default_fps() -> u32 {
+    15
+}
+fn default_max_edge() -> u32 {
+    1280
+}
+fn default_heartbeat_ms() -> u64 {
+    1000
+}
+
+#[derive(Deserialize)]
+struct TestInjectFrameParams {
+    width: u32,
+    height: u32,
+    #[serde(default)]
+    is_bgra: bool,
+    rgba_fill: [u8; 4],
 }
 
 fn build_backend(use_stub: bool, emit_stub_log: bool) -> Arc<dyn PlatformBackend> {
@@ -260,7 +469,10 @@ fn execute_action(shared: &Shared, epoch: u64, action: DriverAction) -> Result<V
         }
         DriverAction::KeyChord { codes, hold_ms } => {
             if codes.is_empty() {
-                return Err(BackendError::new("INVALID_PARAMS", "key_chord cannot be empty"));
+                return Err(BackendError::new(
+                    "INVALID_PARAMS",
+                    "key_chord cannot be empty",
+                ));
             }
             for c in &codes {
                 if !is_valid_code(c) {
@@ -315,20 +527,44 @@ fn execute_action(shared: &Shared, epoch: u64, action: DriverAction) -> Result<V
     Ok(json!({ "executed": true }))
 }
 
-fn handle_request(shared: &Shared, req: DriverRequest) -> (DriverResponse, bool) {
+fn ensure_frame_slot(shared: &Shared) -> Result<String, BackendError> {
+    let mut st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+    if st.frame_slot.is_none() {
+        let slot = FrameSlot::create_default()
+            .map_err(|e| BackendError::new("BACKEND_ERROR", format!("failed to create frame slot: {e}")))?;
+        st.frame_slot = Some(slot);
+    }
+    Ok(st
+        .frame_slot
+        .as_ref()
+        .unwrap()
+        .path()
+        .to_string_lossy()
+        .to_string())
+}
+
+fn handle_request(shared: &Arc<Shared>, req: DriverRequest) -> (DriverResponse, bool) {
     let id = req.id;
     let mut should_exit = false;
     let resp = match req.method.as_str() {
-        "hello" => DriverResponse::ok(
-            id,
-            json!({
-                "protocol_version": PROTOCOL_VERSION,
-                "backend": shared.backend.name(),
-                "event_tag": format!("0x{:016x}", shared.backend.event_tag()),
-                "capabilities": shared.backend.capabilities(),
-                "pid": std::process::id(),
-            }),
-        ),
+        "hello" => {
+            let shm_path = shared
+                .state
+                .lock()
+                .ok()
+                .and_then(|s| s.frame_slot.as_ref().map(|f| f.path().to_string_lossy().to_string()));
+            DriverResponse::ok(
+                id,
+                json!({
+                    "protocol_version": PROTOCOL_VERSION,
+                    "backend": shared.backend.name(),
+                    "event_tag": format!("0x{:016x}", shared.backend.event_tag()),
+                    "capabilities": shared.backend.capabilities(),
+                    "pid": std::process::id(),
+                    "shm_path": shm_path,
+                }),
+            )
+        }
         "set_epoch" => match serde_json::from_value::<EpochParams>(req.params) {
             Ok(p) => {
                 let mut st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -356,7 +592,9 @@ fn handle_request(shared: &Shared, req: DriverRequest) -> (DriverResponse, bool)
             Ok(p) => {
                 let mut st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
                 match st.gate.clear_yield(p.epoch) {
-                    Ok(epoch) => DriverResponse::ok(id, json!({ "epoch": epoch, "state": st.gate.state() })),
+                    Ok(epoch) => {
+                        DriverResponse::ok(id, json!({ "epoch": epoch, "state": st.gate.state() }))
+                    }
                     Err((code, msg)) => DriverResponse::err(id, code, msg),
                 }
             }
@@ -428,6 +666,84 @@ fn handle_request(shared: &Shared, req: DriverRequest) -> (DriverResponse, bool)
             }
             Err(e) => DriverResponse::err(id, "INVALID_PARAMS", e.to_string()),
         },
+        "capture_start" => match serde_json::from_value::<CaptureStartParams>(req.params) {
+            Ok(p) => match ensure_frame_slot(shared) {
+                Ok(shm_path) => {
+                    {
+                        let mut st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                        st.frame_gate = FrameGate::new(16, 10, p.heartbeat_ms);
+                    }
+                    let me = Arc::clone(shared);
+                    let cb = Arc::new(
+                        move |pixels: &[u8], w: u32, h: u32, stride: usize, is_bgra: bool, ts_us: u64| {
+                            me.handle_frame(pixels, w, h, stride, is_bgra, ts_us);
+                        },
+                    );
+                    match shared.backend.start_capture(
+                        p.fps,
+                        p.max_edge,
+                        &p.exclude_pids,
+                        &p.exclude_wids,
+                        cb,
+                    ) {
+                        Ok(()) => {
+                            let mut st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                            st.capture_active = true;
+                            DriverResponse::ok(
+                                id,
+                                json!({ "started": true, "shm_path": shm_path, "fps": p.fps, "max_edge": p.max_edge }),
+                            )
+                        }
+                        Err(err) => DriverResponse::err(id, err.code, err.message),
+                    }
+                }
+                Err(err) => DriverResponse::err(id, err.code, err.message),
+            },
+            Err(e) => DriverResponse::err(id, "INVALID_PARAMS", e.to_string()),
+        },
+        "capture_stop" => {
+            shared.backend.stop_capture();
+            let mut st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.capture_active = false;
+            DriverResponse::ok(id, json!({ "started": false }))
+        }
+        "capture_info" => {
+            let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            DriverResponse::ok(
+                id,
+                json!({
+                    "active": st.capture_active,
+                    "shm_path": st.frame_slot.as_ref().map(|f| f.path().to_string_lossy().to_string()),
+                }),
+            )
+        }
+        "test_inject_frame" => {
+            if !shared.is_stub {
+                DriverResponse::err(id, "INVALID_PARAMS", "test_inject_frame is only allowed in --stub mode")
+            } else {
+                match serde_json::from_value::<TestInjectFrameParams>(req.params) {
+                    Ok(p) => {
+                        if p.width == 0 || p.height == 0 || p.width > 1920 || p.height > 1080 {
+                            return (
+                                DriverResponse::err(id, "INVALID_PARAMS", "invalid test frame size"),
+                                false,
+                            );
+                        }
+                        match ensure_frame_slot(shared) {
+                            Ok(shm_path) => {
+                                let stride = (p.width as usize) * 4;
+                                let pixels = p.rgba_fill.repeat((p.width as usize) * (p.height as usize));
+                                let ts_us = shared.started.elapsed().as_micros() as u64;
+                                shared.handle_frame(&pixels, p.width, p.height, stride, p.is_bgra, ts_us);
+                                DriverResponse::ok(id, json!({ "injected": true, "shm_path": shm_path }))
+                            }
+                            Err(err) => DriverResponse::err(id, err.code, err.message),
+                        }
+                    }
+                    Err(e) => DriverResponse::err(id, "INVALID_PARAMS", e.to_string()),
+                }
+            }
+        }
         "held_state" => {
             let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
             DriverResponse::ok(
@@ -440,6 +756,7 @@ fn handle_request(shared: &Shared, req: DriverRequest) -> (DriverResponse, bool)
             )
         }
         "shutdown" => {
+            shared.backend.stop_capture();
             let released = shared.release_all("shutdown");
             should_exit = true;
             DriverResponse::ok(id, json!({ "released": released }))
@@ -449,22 +766,55 @@ fn handle_request(shared: &Shared, req: DriverRequest) -> (DriverResponse, bool)
     (resp, should_exit)
 }
 
+fn parse_flag_u32(args: &[String], name: &str) -> Option<u32> {
+    args.windows(2)
+        .find(|w| w[0] == name)
+        .and_then(|w| w[1].parse::<u32>().ok())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let use_stub = args.iter().any(|a| a == "--stub");
     let emit_stub_log = args.iter().any(|a| a == "--emit-stub-log");
+    let no_hook = args.iter().any(|a| a == "--no-hook");
+    let parent_pid = parse_flag_u32(&args, "--parent-pid");
 
     let shared = Arc::new(Shared {
         state: Mutex::new(DriverState {
             gate: WriteGate::default(),
             held: HeldInputs::default(),
             watches: WatchRegistry::default(),
+            frame_gate: FrameGate::new(16, 10, 1000),
+            frame_slot: None,
+            capture_active: false,
         }),
         backend: build_backend(use_stub, emit_stub_log),
         stdout: Mutex::new(io::stdout()),
         started: Instant::now(),
         running: AtomicBool::new(true),
+        is_stub: use_stub,
     });
+
+    if !use_stub && !no_hook {
+        let hook_shared = Arc::clone(&shared);
+        let ok = shared.backend.start_input_hook(Arc::new(move |ev| {
+            hook_shared.handle_hook_event(ev);
+        }));
+        if !ok {
+            eprintln!("[driver] global input hook unavailable (grant Accessibility / Input Monitoring permission)");
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    if let Some(ppid) = parent_pid {
+        let exit_shared = Arc::clone(&shared);
+        platform::windows::spawn_parent_exit_watcher(ppid, move || {
+            exit_shared.release_all("parent_exit");
+            std::process::exit(0);
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = parent_pid;
 
     // Background watchdog releases any held key/button whose TTL expired.
     let wd_shared = Arc::clone(&shared);
@@ -508,6 +858,7 @@ fn main() {
     }
 
     // Parent disconnected (EOF) or shutdown requested: always release every held input.
+    shared.backend.stop_capture();
     shared.running.store(false, Ordering::Relaxed);
     shared.release_all("stdin_eof");
     let _ = watchdog.join();

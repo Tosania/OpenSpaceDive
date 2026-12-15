@@ -1,3 +1,7 @@
+use std::fs::{File, OpenOptions};
+use std::io::{self, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
 use crate::protocol::{Rect, PROTOCOL_VERSION};
 
 pub const SHM_MAGIC: u32 = 0x4F53_4446; // "OSDF"
@@ -43,12 +47,15 @@ impl FrameHeader {
         true
     }
 
+    #[allow(dead_code)]
     pub fn decode_from(buf: &[u8]) -> Option<Self> {
         if buf.len() < SHM_HEADER_BYTES {
             return None;
         }
-        let u32_at = |o: usize| -> Option<u32> { Some(u32::from_le_bytes(buf[o..o + 4].try_into().ok()?)) };
-        let u64_at = |o: usize| -> Option<u64> { Some(u64::from_le_bytes(buf[o..o + 8].try_into().ok()?)) };
+        let u32_at =
+            |o: usize| -> Option<u32> { Some(u32::from_le_bytes(buf[o..o + 4].try_into().ok()?)) };
+        let u64_at =
+            |o: usize| -> Option<u64> { Some(u64::from_le_bytes(buf[o..o + 8].try_into().ok()?)) };
         if u32_at(0)? != SHM_MAGIC || u32_at(4)? != PROTOCOL_VERSION {
             return None;
         }
@@ -79,6 +86,109 @@ impl FrameHeader {
     }
 }
 
+/// Cross-platform latest-frame shared buffer file using an odd/even sequence lock
+/// so Electron can read frames via OS page cache without a native C++ addon.
+pub struct FrameSlot {
+    path: PathBuf,
+    file: File,
+    seq: u64,
+    packed: Vec<u8>,
+}
+
+impl FrameSlot {
+    pub fn create_default() -> io::Result<Self> {
+        let path = std::env::temp_dir().join(format!("openspacedive-frame-{}.shm", std::process::id()));
+        Self::create_at(path)
+    }
+
+    pub fn create_at(path: PathBuf) -> io::Result<Self> {
+        let mut opts = OpenOptions::new();
+        opts.create(true).read(true).write(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let file = opts.open(&path)?;
+        Ok(Self {
+            path,
+            file,
+            seq: 0,
+            packed: Vec::new(),
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Writes a frame using odd-seq (writing) -> packed pixels -> even-seq (ready).
+    /// Returns `(even_seq, total_bytes)`.
+    pub fn write_frame(
+        &mut self,
+        pixels: &[u8],
+        width: u32,
+        height: u32,
+        stride: usize,
+        format: PixelFormat,
+        changed_rect: Rect,
+        timestamp_us: u64,
+    ) -> io::Result<(u64, usize)> {
+        let row_bytes = (width as usize) * 4;
+        let payload_len = row_bytes * (height as usize);
+        let odd_seq = self.seq + 1;
+        let even_seq = self.seq + 2;
+
+        // 1. Mark header in-flight with odd seq.
+        self.file.seek(SeekFrom::Start(8))?;
+        self.file.write_all(&odd_seq.to_le_bytes())?;
+
+        // 2. Write tightly packed pixel rows starting at offset 64.
+        self.file.seek(SeekFrom::Start(SHM_HEADER_BYTES as u64))?;
+        if stride == row_bytes && pixels.len() >= payload_len {
+            self.file.write_all(&pixels[..payload_len])?;
+        } else {
+            self.packed.resize(payload_len, 0);
+            for y in 0..(height as usize) {
+                let src_off = y * stride;
+                let dst_off = y * row_bytes;
+                let avail = pixels.len().saturating_sub(src_off).min(row_bytes);
+                if avail > 0 {
+                    self.packed[dst_off..dst_off + avail]
+                        .copy_from_slice(&pixels[src_off..src_off + avail]);
+                }
+            }
+            self.file.write_all(&self.packed)?;
+        }
+
+        // 3. Publish complete header with even seq.
+        let hdr = FrameHeader {
+            version: PROTOCOL_VERSION,
+            seq: even_seq,
+            timestamp_us,
+            width,
+            height,
+            format,
+            changed_rect,
+            stride: row_bytes as u32,
+        };
+        let mut hbuf = [0u8; SHM_HEADER_BYTES];
+        hdr.encode_into(&mut hbuf);
+        self.file.seek(SeekFrom::Start(0))?;
+        self.file.write_all(&hbuf)?;
+        self.file.flush()?;
+
+        self.seq = even_seq;
+        Ok((even_seq, SHM_HEADER_BYTES + payload_len))
+    }
+}
+
+impl Drop for FrameSlot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,5 +215,37 @@ mod tests {
         assert_eq!(FrameHeader::decode_from(&buf), Some(hdr));
         buf[8] = 9;
         assert_eq!(FrameHeader::decode_from(&buf), None);
+    }
+
+    #[test]
+    fn frame_slot_packs_stride_and_cleans_up() {
+        let path = std::env::temp_dir().join(format!("osd-test-slot-{}.shm", std::process::id()));
+        {
+            let mut slot = FrameSlot::create_at(path.clone()).unwrap();
+            // 2x2 with padded stride 12 (instead of 8)
+            let pixels = [
+                1, 2, 3, 4, 5, 6, 7, 8, 99, 99, 99, 99,
+                9, 10, 11, 12, 13, 14, 15, 16, 99, 99, 99, 99,
+            ];
+            let (seq, total) = slot
+                .write_frame(
+                    &pixels,
+                    2,
+                    2,
+                    12,
+                    PixelFormat::Bgra8,
+                    Rect { x: 0, y: 0, w: 2, h: 2 },
+                    42,
+                )
+                .unwrap();
+            assert_eq!(seq, 2);
+            assert_eq!(total, SHM_HEADER_BYTES + 16);
+            let bytes = std::fs::read(&path).unwrap();
+            let hdr = FrameHeader::decode_from(&bytes).unwrap();
+            assert_eq!(hdr.seq, 2);
+            assert_eq!(hdr.stride, 8);
+            assert_eq!(&bytes[64..80], &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+        }
+        assert!(!path.exists());
     }
 }

@@ -32,6 +32,9 @@
 | `renew_hold` | 延长指定已按住按键的超时时间 | `{ "code"?: string, "button"?: "left"|"right"|"middle", "ttl_ms": number }` |
 | `watch_add` | 注册一次性区域盯梢（`watch_until`） | `{ "watch_id": string, "epoch": number, "roi": Rect, "predicate": WatchPredicate, "ttl_ms": number, "on_hit"?: "wake" | DriverAction }` |
 | `watch_cancel` | 取消指定盯梢 | `{ "watch_id": string }` |
+| `capture_start` | 启动原生抓屏（写入共享帧文件，排除自身悬浮窗 PID/WindowID） | `{ "fps"?: number, "max_edge"?: number, "heartbeat_ms"?: number, "exclude_pids"?: number[], "exclude_wids"?: number[] }` |
+| `capture_stop` | 停止原生抓屏 | `{}` |
+| `capture_info` | 查询抓屏状态与共享帧文件路径 | `{}` |
 | `held_state` | 查询当前按住的键与门禁状态 | `{}` |
 | `shutdown` | 释放所有按键并优雅退出 | `{}` |
 
