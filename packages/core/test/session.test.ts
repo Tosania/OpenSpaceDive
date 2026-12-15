@@ -375,3 +375,36 @@ test("SessionActor continues after wait-only turn, re-checks on watch_expired, a
   });
   assert.equal(statuses.some((s) => s.phase === "yielded"), false);
 });
+
+test("SessionActor retries when model emits prose instead of a command, and resets status to idle if exhausted", async () => {
+  const driver = new RecordingDriver();
+  let turn = 0;
+  let lastNote = "";
+  const model: VisionModelProvider = {
+    name: "fake-prose",
+    async *streamTurn(input) {
+      turn++;
+      lastNote = input.userText;
+      if (turn === 1) {
+        yield "等待画面加载并观察后续状态。\n";
+      } else {
+        yield 'done "recovered"\n';
+      }
+    },
+  };
+  const session = new SessionActor(
+    driver,
+    model,
+    async () => ({ seq: turn * 2, width: 1280, height: 720, jpegBase64: "AAAA", tsMs: Date.now() }),
+    {},
+    { sleepMs: async () => {} },
+  );
+  await session.submitGoal("等待");
+  assert.equal(turn, 2);
+  assert.ok(lastNote.includes("not a valid command"));
+  assert.equal(session.interruption.snapshot().phase, "idle");
+
+  // Also ensure watch consecutive_frames is clamped to 1..10.
+  const w = parseCommandLine("watch diff 0 0 100 100 15 30 5000");
+  assert.ok(w && w.ok && w.command.kind === "watch" && w.command.predicate.consecutive_frames === 10);
+});

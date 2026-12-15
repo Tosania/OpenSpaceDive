@@ -31,5 +31,11 @@ fi
 if [[ -n "${QWEN_VOICE:-}" ]]; then
   OPEN_ARGS+=(--env "QWEN_VOICE=${QWEN_VOICE}")
 fi
+if [[ -n "${OSD_INITIAL_GOAL:-}" ]]; then
+  OPEN_ARGS+=(--env "OSD_INITIAL_GOAL=${OSD_INITIAL_GOAL}")
+fi
+if [[ -n "${OSD_MAX_TURNS:-}" ]]; then
+  OPEN_ARGS+=(--env "OSD_MAX_TURNS=${OSD_MAX_TURNS}")
+fi
 
 exec env -u ELECTRON_RUN_AS_NODE open "${OPEN_ARGS[@]}"

@@ -364,10 +364,13 @@ export class SessionActor {
           this.waitingWatchEpoch = 0;
           this.consecutiveWatchExpiries = 0;
           if (executed) {
-            this.interruption.finishTask();
             this.history.push(`watch ${wid} hit (pre-authorized action executed)`);
             this.listener.onHandEvent?.(`hand.watch_hit: ${wid} triggered pre-authorized action`);
-            this.emitStatus("idle", "等待区域已触发并执行预授权动作");
+            this.emitStatus("thinking", "已触发预授权动作，继续观察…");
+            void this.runLoop(
+              epoch,
+              `watch ${wid} triggered and executed its pre-authorized action; inspect the fresh frame and continue the goal or emit done if finished.`,
+            );
           } else {
             this.history.push(`watch ${wid} hit`);
             this.emitStatus("thinking", "画面已变化，继续观察…");
@@ -429,6 +432,7 @@ export class SessionActor {
     let note = initialNote;
     let consecutiveStale = 0;
     let consecutiveWaits = 0;
+    let consecutiveParseErrors = 0;
     for (let turn = 0; turn < this.maxTurns; turn++) {
       if (!(await this.waitWhileSoftPaused(epoch))) return;
       if (!this.model) return;
@@ -466,6 +470,7 @@ export class SessionActor {
       let sawWatch = false;
       let sawAction = false;
       let sawWait = false;
+      let sawParseError: string | null = null;
       let shouldReobserve = false;
       let firstToken = false;
 
@@ -484,6 +489,7 @@ export class SessionActor {
           }
           for (const res of parser.push(chunk)) {
             if (!res.ok) {
+              sawParseError = res.raw;
               this.recordTrace(epoch, res.raw, "blocked", `parse_error: ${res.reason}`, tracker);
               continue;
             }
@@ -503,6 +509,7 @@ export class SessionActor {
         if (!shouldReobserve) {
           for (const res of parser.flush()) {
             if (!res.ok) {
+              sawParseError = res.raw;
               this.recordTrace(epoch, res.raw, "blocked", `parse_error: ${res.reason}`, tracker);
               continue;
             }
@@ -549,18 +556,26 @@ export class SessionActor {
       if (sawDone || sawWatch) return;
       if (sawAction) {
         consecutiveWaits = 0;
+        consecutiveParseErrors = 0;
         this.consecutiveWatchExpiries = 0;
       } else if (sawWait) {
+        consecutiveParseErrors = 0;
         consecutiveWaits += 1;
-        if (consecutiveWaits > 5) {
+        if (consecutiveWaits > 15) {
           this.interruption.finishTask();
           this.emitStatus("idle", "连续等待超时，已暂停");
           return;
         }
         continue;
+      } else if (sawParseError !== null && consecutiveParseErrors < 2) {
+        consecutiveParseErrors += 1;
+        note = `Your last output was not a valid command ("${sawParseError.slice(0, 60)}"). Reply ONLY with a raw command verb such as wait 3000, click X Y, or done "summary".`;
+        await this.sleepMs(800);
+        continue;
       } else {
         if (this.interruption.snapshot().epoch === epoch && this.interruption.snapshot().phase === "active") {
           this.interruption.finishTask();
+          this.emitStatus("idle", sawParseError ? "模型输出格式异常，已暂停" : "已结束");
         }
         return;
       }
@@ -621,7 +636,8 @@ export class SessionActor {
       }
       case "wait": {
         const clamped = Math.min(cmd.ms, 10000);
-        this.emitStatus("thinking", `等待 ${(clamped / 1000).toFixed(clamped < 1000 ? 1 : 0)} 秒…`);
+        const sec = (clamped / 1000).toFixed(1).replace(/\.0$/, "");
+        this.emitStatus("thinking", `等待 ${sec} 秒…`);
         this.recordTrace(epoch, cmd.raw, "ok", undefined, tracker);
         await this.sleepMs(clamped);
         return this.interruption.snapshot().epoch === epoch ? "wait" : "abort";

@@ -310,6 +310,7 @@ async function bootRuntime(): Promise<void> {
       },
     },
     {
+      maxTurnsPerGoal: Math.max(1, Math.min(60, Number(process.env.OSD_MAX_TURNS) || 24)),
       environmentHint,
       openApp: async (name) => {
         const res = await openAppViaOs(name);
@@ -408,6 +409,16 @@ async function bootRuntime(): Promise<void> {
       epoch: 1,
       label: `待命中 · ${modeTag}${keyHint}`,
     });
+
+    const initialGoal = (process.env.OSD_INITIAL_GOAL ?? "").trim();
+    delete process.env.OSD_INITIAL_GOAL;
+    if (initialGoal && session) {
+      // Allow the first captured frame to settle into the shared frame slot before submitting.
+      setTimeout(() => {
+        appendTrace({ kind: "goal", source: "env", text: initialGoal, tsMs: Date.now() });
+        void session?.submitGoal(initialGoal);
+      }, 400);
+    }
   }
 }
 

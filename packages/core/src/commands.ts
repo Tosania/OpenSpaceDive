@@ -332,7 +332,7 @@ export function parseCommandLine(line: string): CommandParseResult | null {
         }
         cursor = 7;
         const frames = tokens[cursor] && /^\d+$/.test(tokens[cursor]!) ? Number(tokens[cursor++]) : 2;
-        predicate = { kind: "frame_diff", threshold: thresh, consecutive_frames: Math.max(1, frames) };
+        predicate = { kind: "frame_diff", threshold: thresh, consecutive_frames: Math.max(1, Math.min(10, frames)) };
       } else {
         const parseRange = (s: string | undefined): [number, number] | null => {
           if (!s) return null;
@@ -350,7 +350,7 @@ export function parseCommandLine(line: string): CommandParseResult | null {
         }
         cursor = 9;
         const frames = tokens[cursor] && /^\d+$/.test(tokens[cursor]!) ? Number(tokens[cursor++]) : 2;
-        predicate = { kind: "mean_color", r, g, b, consecutive_frames: Math.max(1, frames) };
+        predicate = { kind: "mean_color", r, g, b, consecutive_frames: Math.max(1, Math.min(10, frames)) };
       }
       let ttlMs = 30000;
       if (tokens[cursor] && /^\d+$/.test(tokens[cursor]!)) {

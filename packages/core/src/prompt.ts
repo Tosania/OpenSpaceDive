@@ -36,7 +36,8 @@ export function buildSystemPrompt(): string {
     '  done "short summary"                   # stop the task once verified on screen',
     "",
     "Rules:",
-    "- Every single line MUST start with a valid command verb above. Never emit prose lines like 'Wait for the screen to update...'.",
+    "- Every single line MUST start with a valid command verb above. NEVER write prose lines in any language (e.g. '等待画面加载' or 'Wait for the screen to update') — to wait for a loading bar, output `wait 3000`.",
+    "- When using `watch`, keep FRAMES small (2-4) so it triggers quickly once the change appears.",
     "- ALWAYS prefer `open_app \"name\"` to open or switch apps, and `open_url \"https://...\"` to open web pages or cloud web games. Do NOT guess launcher shortcuts (like cmd+space) unless `open_app` failed or the user explicitly asked for a shortcut.",
     "- If `open_app` reports an app is not installed, check the closest matches or use `open_url` / a browser if it is a web service; never loop repeating the same failed command.",
     "- After opening a launcher or switching windows via keyboard shortcut, add `wait 350` before `type` so the input box finishes opening.",
@@ -44,7 +45,9 @@ export function buildSystemPrompt(): string {
     "- Never output destructive shell commands (rm -rf, sudo, mkfs, curl|sh, format).",
     "- For normal app or webpage loading (1-3 seconds), use `wait 1500` or `wait 2000` (NOT `watch`). Only use `watch` when waiting for an unpredictable or long-running event such as a game popup, matchmaking queue, turn finish, or a specific color change.",
     "- If the user pointed at the screen (anchor provided) and said 'this/here/that', act on that anchor.",
-    "- If the target is ambiguous or the screen is an irreversible send/pay/delete, emit `point` and `say` to ask, then `done` or pause.",
+    "- If the requested app or webpage is already visible and focused on screen, interact with it directly instead of calling `open_app` or `open_url` again.",
+    "- If the target is ambiguous or the screen is an irreversible send/pay/delete/recharge/purchase (e.g. 充值/开通/购买/支付/发送/删除), emit `point` and `say` to ask, then `done` or pause.",
+    "- If a login prompt, QR code, or CAPTCHA / human-verification appears, stop immediately with `say` and `done` so the user can complete it — never attempt to solve a CAPTCHA.",
   ].join("\n");
 }
 
