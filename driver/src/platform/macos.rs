@@ -59,6 +59,7 @@ const K_CG_EVENT_OTHER_MOUSE_DRAGGED: u32 = 27;
 const K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFF_FFFE;
 const K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT: u32 = 0xFFFF_FFFF;
 
+const K_CG_EVENT_FLAG_MASK_ALPHA_SHIFT: u64 = 0x0001_0000;
 const K_CG_EVENT_FLAG_MASK_SHIFT: u64 = 0x0002_0000;
 const K_CG_EVENT_FLAG_MASK_CONTROL: u64 = 0x0004_0000;
 const K_CG_EVENT_FLAG_MASK_ALTERNATE: u64 = 0x0008_0000;
@@ -73,6 +74,20 @@ const NX_DEVICE_RCMD: u64 = 0x0000_0010;
 const NX_DEVICE_LALT: u64 = 0x0000_0020;
 const NX_DEVICE_RALT: u64 = 0x0000_0040;
 const NX_DEVICE_RCTRL: u64 = 0x0000_2000;
+
+const ALL_MODIFIER_FLAGS_MASK: u64 = K_CG_EVENT_FLAG_MASK_ALPHA_SHIFT
+    | K_CG_EVENT_FLAG_MASK_SHIFT
+    | K_CG_EVENT_FLAG_MASK_CONTROL
+    | K_CG_EVENT_FLAG_MASK_ALTERNATE
+    | K_CG_EVENT_FLAG_MASK_COMMAND
+    | NX_DEVICE_LCTRL
+    | NX_DEVICE_LSHIFT
+    | NX_DEVICE_RSHIFT
+    | NX_DEVICE_LCMD
+    | NX_DEVICE_RCMD
+    | NX_DEVICE_LALT
+    | NX_DEVICE_RALT
+    | NX_DEVICE_RCTRL;
 
 const KVK_ANSI_PERIOD: i64 = 0x2F;
 
@@ -385,8 +400,15 @@ impl MacosBackend {
     }
 
     fn post_tagged(&self, ev: CGEventRef) -> Result<(), BackendError> {
-        let flags = expand_modifier_flags(self.mod_flags.load(Ordering::Relaxed));
-        self.post_tagged_with_flags(ev, flags)
+        let mod_flags = expand_modifier_flags(self.mod_flags.load(Ordering::Relaxed));
+        // Preserve non-modifier flags (e.g. NumericPad, SecondaryFn, NonCoalesced) that macOS
+        // attaches to arrow/function/navigation keys so AppKit text views do not drop them.
+        let preserved = if ev.is_null() {
+            0
+        } else {
+            unsafe { CGEventGetFlags(ev) & !ALL_MODIFIER_FLAGS_MASK }
+        };
+        self.post_tagged_with_flags(ev, preserved | mod_flags)
     }
 
     fn post_tagged_with_flags(&self, ev: CGEventRef, flags: u64) -> Result<(), BackendError> {

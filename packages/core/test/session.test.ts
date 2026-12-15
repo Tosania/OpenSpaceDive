@@ -669,3 +669,127 @@ test("SessionActor skips duplicate one-shot click from an overlapped pre-commit 
   assert.equal(clicks[0]?.y, 400);
   assert.ok(blockedReasons.includes("duplicate_overlapped_click"));
 });
+
+test("parseCommandLine allows omitting mouse button before xN click repeat", () => {
+  const c1 = parseCommandLine("click 384 248 x2");
+  assert.ok(c1 && c1.ok && c1.command.kind === "action" && c1.command.action.kind === "click");
+  assert.equal(c1.command.action.button, "left");
+  assert.equal(c1.command.action.count, 2);
+
+  const c2 = parseCommandLine("click 470 130 right x3");
+  assert.ok(c2 && c2.ok && c2.command.kind === "action" && c2.command.action.kind === "click");
+  assert.equal(c2.command.action.button, "right");
+  assert.equal(c2.command.action.count, 3);
+});
+
+test("SessionActor runs single-shot goals serially and aborts stale overlapped requests on Cmd/Ctrl shortcuts", async () => {
+  const driver = new RecordingDriver();
+  let calls = 0;
+  let seq = 0;
+  let concurrent = 0;
+  let maxConcurrent = 0;
+
+  const serialModel: VisionModelProvider = {
+    name: "fake-single-shot",
+    async *streamTurn() {
+      const id = ++calls;
+      concurrent += 1;
+      maxConcurrent = Math.max(maxConcurrent, concurrent);
+      await new Promise((r) => setTimeout(r, 25));
+      concurrent -= 1;
+      if (id === 1) yield "press cmd+n\n";
+      else yield 'done "ok"\n';
+    },
+  };
+  const s1 = new SessionActor(
+    driver,
+    serialModel,
+    async () => {
+      seq += 2;
+      return { seq, width: 768, height: 496, jpegBase64: "F", tsMs: Date.now() };
+    },
+    {},
+    { pipelineDepth: 3, targetTickMs: 5, holdRenewIntervalMs: 0 },
+  );
+  await s1.submitGoal("新建文档");
+  assert.equal(maxConcurrent, 1, "non-continuous single-shot goals must not overlap speculatively");
+
+  // In continuous mode, a Cmd/Ctrl chord must abort an older/overlapped in-flight request.
+  const driver2 = new RecordingDriver();
+  let cCalls = 0;
+  let req2Aborted = false;
+  let markReq2Started!: () => void;
+  const req2Started = new Promise<void>((r) => {
+    markReq2Started = r;
+  });
+  const contModel: VisionModelProvider = {
+    name: "fake-chord-abort",
+    async *streamTurn(_input, signal) {
+      const id = ++cCalls;
+      if (id === 1) {
+        await req2Started;
+        yield "press cmd+n\n";
+        yield 'done "new doc"\n';
+      } else if (id === 2) {
+        markReq2Started();
+        signal.addEventListener("abort", () => {
+          req2Aborted = true;
+        });
+        await new Promise<void>((resolve) => {
+          signal.addEventListener("abort", () => resolve());
+          setTimeout(resolve, 200);
+        });
+        if (!signal.aborted) yield "press cmd+a\n";
+      }
+    },
+  };
+  const s2 = new SessionActor(
+    driver2,
+    contModel,
+    async () => {
+      seq += 2;
+      return { seq, width: 768, height: 496, jpegBase64: "F", tsMs: Date.now() };
+    },
+    {},
+    { pipelineDepth: 3, targetTickMs: 10, holdRenewIntervalMs: 0 },
+  );
+  await s2.startAutopilot("新建");
+  assert.equal(req2Aborted, true, "overlapped pre-shortcut request must be aborted after cmd+n");
+  const acts = driver2.calls.filter((c) => c.method === "act");
+  assert.equal(acts.length, 1);
+});
+
+test("SessionActor does not overwrite yielded status after open_url settle finishes", async () => {
+  const driver = new RecordingDriver();
+  const phases: string[] = [];
+  let session!: SessionActor;
+  const model: VisionModelProvider = {
+    name: "fake-yield-during-open",
+    async *streamTurn() {
+      yield 'open_url "https://example.com"\n';
+    },
+  };
+  session = new SessionActor(
+    driver,
+    model,
+    async () => ({ seq: 2, width: 768, height: 496, jpegBase64: "F", tsMs: Date.now() }),
+    { onStatus: (s) => phases.push(s.phase) },
+    {
+      holdRenewIntervalMs: 0,
+      openUrl: async () => ({ ok: true, message: "opened" }),
+      sleepMs: async () => {
+        // User takes over while open_url post-delay is sleeping.
+        await session.onDriverEvent({
+          type: "event",
+          event: "user_yield",
+          ts_ms: Date.now(),
+          data: { kind: "key_down", x: 10, y: 10 },
+        });
+      },
+    },
+  );
+  await session.submitGoal("打开网页");
+  const yieldedIdx = phases.indexOf("yielded");
+  assert.ok(yieldedIdx >= 0, "expected yielded status");
+  assert.equal(phases.slice(yieldedIdx + 1).includes("active"), false, `stale active status emitted after yield: ${phases.join(",")}`);
+});

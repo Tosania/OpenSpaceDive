@@ -178,13 +178,22 @@ export function parseCommandLine(line: string): CommandParseResult | null {
       const x = parseIntArg(tokens[1]);
       const y = parseIntArg(tokens[2]);
       if (x === null || y === null) return { ok: false, raw, reason: `${verb} requires X Y` };
-      const button = verb === "double" ? "left" : parseButton(tokens[3], "left");
-      if (!button) return { ok: false, raw, reason: "invalid mouse button" };
+      let button: MouseButton | null = "left";
       let count = verb === "double" ? 2 : 1;
-      if (verb === "click" && tokens[4]) {
-        const match = /^x(\d+)$/i.exec(tokens[4]);
-        if (!match) return { ok: false, raw, reason: "invalid click repeat (use x2/x3)" };
-        count = Math.max(1, Math.min(5, Number(match[1])));
+      if (verb === "click") {
+        let nextIdx = 3;
+        const tok3 = tokens[3];
+        if (tok3 && !/^x\d+$/i.test(tok3)) {
+          button = parseButton(tok3, "left");
+          if (!button) return { ok: false, raw, reason: "invalid mouse button" };
+          nextIdx = 4;
+        }
+        const repTok = tokens[nextIdx];
+        if (repTok) {
+          const match = /^x(\d+)$/i.exec(repTok);
+          if (!match) return { ok: false, raw, reason: "invalid click repeat (use x2/x3)" };
+          count = Math.max(1, Math.min(5, Number(match[1])));
+        }
       }
       return {
         ok: true,

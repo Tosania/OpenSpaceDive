@@ -752,8 +752,12 @@ export class SessionActor {
       return next;
     };
 
-    const isStaleEpoch = (): boolean =>
-      loopStopped || this.interruption.snapshot().epoch !== epoch;
+    const isEpochLive = (): boolean => {
+      const s = this.interruption.snapshot();
+      return s.epoch === epoch && (s.phase === "active" || s.phase === "soft_paused");
+    };
+
+    const isStaleEpoch = (): boolean => loopStopped || !isEpochLive();
 
     const processRequest = async (params: {
       reqId: number;
@@ -950,7 +954,7 @@ export class SessionActor {
       await enqueueExec(async () => {
         if (superseded || reqId < latestExecutedReqId) return;
         if (sawDone || sawWatch || loopStopped) return;
-        if (this.interruption.snapshot().epoch !== epoch) return;
+        if (!isEpochLive()) return;
 
         const tickEnd = this.nowMs();
         this.lastBrainHealthyMs = tickEnd;
@@ -1048,7 +1052,7 @@ export class SessionActor {
           continue;
         }
 
-        const effectiveDepth = escalateThink ? 1 : this.pipelineDepth;
+        const effectiveDepth = escalateThink || !this.continuous ? 1 : this.pipelineDepth;
         if (inFlight.size >= effectiveDepth) {
           await this.waitForSlotOrTimeout(Math.max(10, Math.min(200, this.targetTickMs)));
           continue;
@@ -1181,7 +1185,10 @@ export class SessionActor {
     tracker: TimingTracker,
     reqId: number,
   ): Promise<"continue" | "action" | "wait" | "keep" | "done" | "watch" | "reobserve" | "abort"> {
-    if (this.interruption.snapshot().epoch !== epoch) return "abort";
+    const entrySnap = this.interruption.snapshot();
+    if (entrySnap.epoch !== epoch || (entrySnap.phase !== "active" && entrySnap.phase !== "soft_paused")) {
+      return "abort";
+    }
     tracker.mark("line_ready", this.nowMs());
 
     switch (cmd.kind) {
@@ -1224,11 +1231,14 @@ export class SessionActor {
             this.lastCommittedNav = { reqId, atMs: doneAt };
             this.history.push(`${cmd.raw} -> OK: ${res.message}`);
             this.recordTrace(epoch, cmd.raw, "ok", undefined, tracker);
-            const settle = isApp ? 600 : 1500;
+            const settle = isApp ? 900 : 1500;
             this.pauseLaunchUntilMs = Math.max(this.pauseLaunchUntilMs, doneAt + settle);
             // Give web pages slightly longer to paint before the next screenshot.
             await this.sleepMs(settle);
-            return this.interruption.snapshot().epoch === epoch ? "action" : "abort";
+            const afterSnap = this.interruption.snapshot();
+            return afterSnap.epoch === epoch && (afterSnap.phase === "active" || afterSnap.phase === "soft_paused")
+              ? "action"
+              : "abort";
           }
           this.history.push(`${cmd.raw} -> FAILED: ${res.message}`);
           this.recordTrace(epoch, cmd.raw, "blocked", res.message, tracker);
@@ -1273,7 +1283,12 @@ export class SessionActor {
             this.wakeSlotWaiter();
           }
         }
-        return this.interruption.snapshot().epoch === epoch ? (hasHeld ? "action" : "wait") : "abort";
+        const afterWait = this.interruption.snapshot();
+        return afterWait.epoch === epoch && (afterWait.phase === "active" || afterWait.phase === "soft_paused")
+          ? hasHeld
+            ? "action"
+            : "wait"
+          : "abort";
       }
       case "done":
         this.abortOtherInFlight(reqId);
@@ -1337,6 +1352,15 @@ export class SessionActor {
             };
           } else if (cmd.action.kind === "type_text") {
             this.lastCommittedType = { reqId, text: cmd.action.text, atMs: doneAt };
+            this.abortOtherInFlight(reqId);
+          } else if (
+            cmd.action.kind === "key_chord" &&
+            cmd.action.codes.some(
+              (c) => c === "MetaLeft" || c === "MetaRight" || c === "ControlLeft" || c === "ControlRight",
+            )
+          ) {
+            // Abort speculative frames captured before shortcuts like Cmd+N / Cmd+A / Cmd+T / Cmd+V.
+            this.abortOtherInFlight(reqId);
           }
           tracker.mark("act_done", doneAt);
           if (cmd.target) {
@@ -1381,6 +1405,7 @@ export class SessionActor {
                 };
               } else if (cmd.action.kind === "type_text") {
                 this.lastCommittedType = { reqId, text: cmd.action.text, atMs: doneAt };
+                this.abortOtherInFlight(reqId);
               }
               tracker.mark("act_done", doneAt);
               this.pushHistory(cmd.raw);
